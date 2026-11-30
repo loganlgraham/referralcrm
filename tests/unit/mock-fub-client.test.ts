@@ -138,7 +138,7 @@ describe('persisted mock FUB client', () => {
       operationKey: 'note',
     });
 
-    expect(second).toEqual({ personId: first.personId, created: false });
+    expect(second).toEqual({ personId: first.personId, created: false, source: 'Referrio' });
     expect(noteFirst).toEqual({ created: true });
     expect(noteSecond).toEqual({ created: false });
     expect(repository.people).toHaveLength(1);

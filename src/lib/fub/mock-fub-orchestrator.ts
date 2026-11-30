@@ -27,6 +27,7 @@ export type MockFubApprovalInput = {
   fubUserId: number;
   tags?: string[];
   assignedLenderId?: number;
+  leadSource?: 'AFC';
   existingPersonId: number | null;
   intakeFields: Record<string, string>;
   note: MockFubNoteInput;
@@ -37,8 +38,9 @@ export type MockFubClient = {
   resolveCustomer(input: {
     referralId: string;
     customer: MockFubApprovalInput['customer'];
+    leadSource?: 'AFC';
     operationKey: string;
-  }): Promise<{ personId: number; created: boolean }>;
+  }): Promise<{ personId: number; created: boolean; source?: string }>;
   assignAgent(input: {
     personId: number;
     fubUserId: number;
@@ -127,6 +129,7 @@ async function executeStep(
       const result = await client.resolveCustomer({
         referralId: input.referralId,
         customer: input.customer,
+        ...(input.leadSource ? { leadSource: input.leadSource } : {}),
         operationKey: step.operationKey,
       });
       attempt.personId = result.personId;

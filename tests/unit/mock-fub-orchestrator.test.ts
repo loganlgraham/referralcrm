@@ -114,6 +114,15 @@ function successfulClient(
 }
 
 describe('mock FUB approval orchestrator', () => {
+  it.each([null, 501])('sends AFC on creation and preserves existing linked customer sources (%s)', async (existingPersonId) => {
+    const repository = createRepository();
+    const client = successfulClient();
+    const input = { ...approval, existingPersonId, leadSource: 'AFC' as const };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    if (existingPersonId) expect(client.resolveCustomer).not.toHaveBeenCalled();
+    else expect(client.resolveCustomer).toHaveBeenCalledWith(expect.objectContaining({ leadSource: 'AFC' }));
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.not.objectContaining({ leadSource: 'AFC' }));
+  });
   it('retries only the separate consultant note after a definitive failure', async () => {
     const repository = createRepository();
     const note = { key: 'consultant', label: 'Mortgage consultant', body: 'Consultant contact details' };

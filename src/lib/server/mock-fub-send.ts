@@ -100,6 +100,7 @@ type LoadedApproval = {
   existingPersonId: number | null;
   status: string;
   intakeFields: Record<string, string>;
+  leadSource?: 'AFC';
   mortgageConsultantNote: MockFubNoteInput | null;
   inboundMessageId?: string;
 };
@@ -233,6 +234,8 @@ async function loadApproval(
     selectedAgentName: populatedName(selectedAgent),
     fubAssigneeName: route === 'AHA_OOS' ? AHA_OOS_FUB_ASSIGNEE : populatedName(selectedAgent),
     tags: route === 'AHA_OOS' ? [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG] : [AFC_LEAD_FUB_TAG],
+    leadSource: route === 'AHA' && selectedAgent && typeof selectedAgent === 'object'
+      && 'ahaDesignation' in selectedAgent && selectedAgent.ahaDesignation === 'AHA' ? 'AFC' : undefined,
     mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source),
     selectionSource: referral.agentSelectionSource === 'manual' ? 'manual' : 'auto',
     fubUserId: mapping.state === 'ready' ? mapping.fubUserId : null,
@@ -289,6 +292,7 @@ function approvalFingerprint(loaded: LoadedApproval): string {
         selectedAgentId: loaded.selectedAgentId,
         fubUserId: loaded.fubUserId,
         tags: loaded.tags,
+        leadSource: loaded.leadSource,
         existingPersonId: loaded.existingPersonId,
       }),
     )
@@ -473,6 +477,7 @@ export async function approveMockFubSend(input: {
         tags: loaded.tags,
         existingPersonId: loaded.existingPersonId,
         intakeFields: loaded.intakeFields,
+        leadSource: loaded.leadSource,
         assignedLenderId: AFC_FUB_LENDER_ID,
         mortgageConsultantNote: loaded.mortgageConsultantNote,
         note,

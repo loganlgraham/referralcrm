@@ -183,6 +183,7 @@ function normalizePerson(doc: Record<string, any>): MockFubPersonState {
     assignedUserId:
       typeof doc.assignedUserId === 'number' ? doc.assignedUserId : null,
     assignedLenderId: typeof doc.assignedLenderId === 'number' ? doc.assignedLenderId : null,
+    source: typeof doc.source === 'string' ? doc.source : undefined,
     tags: Array.isArray(doc.tags) ? doc.tags.map(String) : [],
     fields:
       doc.fields && typeof doc.fields === 'object'

@@ -11,6 +11,7 @@ export type MockFubPersonState = {
   phone: string;
   assignedUserId: number | null;
   assignedLenderId?: number | null;
+  source?: string;
   tags?: string[];
   fields: Record<string, string>;
   notes: Array<MockFubNoteInput & { createdAt: Date }>;
@@ -81,7 +82,7 @@ export function createMockFubClient(input: {
         operation.referralId,
       );
       if (existing) {
-        return { personId: existing.personId, created: false };
+        return { personId: existing.personId, created: false, source: existing.source };
       }
 
       await notify(
@@ -100,6 +101,7 @@ export function createMockFubClient(input: {
         email: operation.customer.email,
         phone: operation.customer.phone,
         assignedUserId: null,
+        source: operation.leadSource ?? 'Referrio',
         fields: {},
         notes: [],
         operationKeys: [operation.operationKey],
@@ -112,6 +114,7 @@ export function createMockFubClient(input: {
       );
       return {
         personId: created.personId,
+        source: created.source,
         created: created.personId === personId,
       };
     },

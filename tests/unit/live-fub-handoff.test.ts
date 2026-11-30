@@ -9,6 +9,14 @@ jest.mock('@/models/inbound-referral-message', () => ({ InboundReferralMessage: 
 const originalFetch = global.fetch;
 const originalEnv = process.env;
 
+it('requires AFC creation confirmation and blocks a blind resend if it is missing', async () => {
+  const input = { referralId: 'referral', customer: { firstName: 'Test', lastName: 'Client', name: 'Test Client', email: 'fixture@example.test', phone: '' }, leadSource: 'AFC' as const, operationKey: 'resolve' };
+  global.fetch = jest.fn(async () => Response.json({ personId: 123, created: true, source: 'Referrio' }));
+  await expect(createLiveFubClient(72).resolveCustomer(input)).rejects.toMatchObject({ code: 'fub_source_unconfirmed', certainty: 'ambiguous' });
+  global.fetch = jest.fn(async () => Response.json({ personId: 123, created: true, source: 'AFC' }));
+  await expect(createLiveFubClient(72).resolveCustomer(input)).resolves.toMatchObject({ source: 'AFC' });
+});
+
 beforeEach(() => {
   process.env = {
     ...originalEnv,

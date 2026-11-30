@@ -91,6 +91,7 @@ const mockFubPersonSchema = new Schema(
     phone: { type: String, default: '' },
     assignedUserId: { type: Number, default: null },
     assignedLenderId: { type: Number, default: null },
+    source: { type: String },
     tags: { type: [String], default: [] },
     fields: { type: Schema.Types.Mixed, default: {} },
     notes: { type: [mockFubNoteSchema], default: [] },

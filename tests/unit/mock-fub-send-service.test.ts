@@ -142,7 +142,13 @@ describe('mock FUB approval preview service', () => {
     expect(result.preview.approvalKey).toMatch(/^[a-f0-9]{64}$/u);
   });
 
-  it('dispatches a paired manual AHA referral through the verified handoff with the current agent', async () => {
+  it.each([
+    { channel: undefined, designation: 'AHA', expectedSource: 'AFC' },
+    { channel: 'AHA', designation: 'AHA', expectedSource: 'AFC' },
+    { channel: 'AHA', designation: 'AHA_OOS', expectedSource: undefined },
+    { channel: 'AHA', designation: 'AGIT', expectedSource: undefined },
+    { channel: 'AHA', designation: undefined, expectedSource: undefined },
+  ])('uses source $expectedSource for channel $channel and agent designation $designation', async ({ channel, designation, expectedSource }) => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const agentId = 'cccccccccccccccccccccccc';
     const session = { user: { id: actorId, role: 'admin' }, expires: '' } as const;
@@ -153,12 +159,14 @@ describe('mock FUB approval preview service', () => {
     referralFind.mockReturnValue(referralChain({
       org: 'AFC', origin: 'admin', status: 'Paired', borrower: { name: 'Taylor Client' },
       lender: { name: 'Chris Leo' },
-      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
+      ...(channel ? { inboundEmail: { channel } } : {}),
+      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: designation },
     }));
     (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true });
     expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
       selectedAgentId: agentId, existingPersonId: 42, fubUserId: 71, tags: ['AFCLead'], assignedLenderId: 6,
+      leadSource: expectedSource,
       mortgageConsultantNote: expect.objectContaining({ body: expect.stringContaining('Chris Leo') }),
     }), expect.anything());
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, 'different-agent')).resolves.toMatchObject({ sent: false });
@@ -190,6 +198,7 @@ describe('mock FUB approval preview service', () => {
     expect(agentLinkFind).not.toHaveBeenCalled();
     expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
       selectedAgentId: agentId, selectedAgentName: 'Manual Agent', existingPersonId: 42, fubUserId: 72, tags: ['OOS Referral', 'AFCLead'], assignedLenderId: 6,
+      leadSource: undefined,
       mortgageConsultantNote: expect.objectContaining({ body: 'Mortgage consultant: Umed Yatimov\nEmail: umed.yatimov@americanfinancing.net\nPhone: 303-557-4207' }),
       note: expect.objectContaining({ body: 'Original OOS email', referralUrl: 'https://referrio.app/referrals/aaaaaaaaaaaaaaaaaaaaaaaa' }),
     }), expect.anything());
