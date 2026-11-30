@@ -28,7 +28,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return json({ error: 'The FUB dashboard data connection has not been configured for this environment.' }, 503);
   const data = await fetchSopDashboard({
     days,
-    url: process.env.REFERRIO_INTELLIGENCE_URL ?? '',
+    url: process.env.REFERRIO_SOP_URL ?? process.env.REFERRIO_INTELLIGENCE_URL ?? '',
     accountId: process.env.REFERRIO_FUB_ACCOUNT_ID ?? '',
     secret: process.env.REFERRIO_SOP_SECRET ?? process.env.REFERRIO_INTEGRATION_SECRET ?? '',
   });
@@ -62,5 +62,5 @@ function json(body: unknown, status: number): NextResponse {
 function connectionConfigured(): boolean {
   return process.env.REFERRIO_FUB_ACCOUNT_ID === VERIFIED_FUB_ACCOUNT_ID &&
     Boolean(process.env.REFERRIO_SOP_SECRET ?? process.env.REFERRIO_INTEGRATION_SECRET) &&
-    trustedIntelligenceUrl(process.env.REFERRIO_INTELLIGENCE_URL ?? '') !== null;
+    trustedIntelligenceUrl(process.env.REFERRIO_SOP_URL ?? process.env.REFERRIO_INTELLIGENCE_URL ?? '') !== null;
 }

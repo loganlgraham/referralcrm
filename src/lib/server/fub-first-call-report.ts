@@ -5,7 +5,8 @@ import { readConfirmedHandoffs } from '@/lib/server/fub-confirmed-handoffs';
 
 export async function readFirstCallReport(days: number, readAt: string) {
   const preview = process.env.VERCEL_ENV === 'preview' ? process.env.REFERRIO_FIRST_CALL_PREVIEW_URL : undefined;
-  const base = trustedIntelligenceUrl(preview ?? process.env.REFERRIO_INTELLIGENCE_URL ?? '');
+  // Timing uses the SOP connection unless an explicit timing preview is selected.
+  const base = trustedIntelligenceUrl(preview ?? process.env.REFERRIO_SOP_URL ?? process.env.REFERRIO_INTELLIGENCE_URL ?? '');
   const secret = process.env.REFERRIO_SOP_SECRET ?? process.env.REFERRIO_INTEGRATION_SECRET;
   if (!base || !secret) throw new Error('Missing timing connection.');
   const url = new URL('/api/integration/referrio/first-calls', base);
