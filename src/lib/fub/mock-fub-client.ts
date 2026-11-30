@@ -125,6 +125,9 @@ export function createMockFubClient(input: {
         input.fixtureRunId,
         operation.personId,
       );
+      if (operation.preserveExistingAssignment && person.assignedUserId && person.assignedUserId > 0) {
+        return { previousUserId: person.assignedUserId, assignedUserId: person.assignedUserId, assignmentPreserved: true };
+      }
       if (hasOperation(person, operation.operationKey)) {
         return {
           previousUserId: person.assignedUserId,

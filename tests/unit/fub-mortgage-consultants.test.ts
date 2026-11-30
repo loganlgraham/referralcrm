@@ -1,4 +1,13 @@
-import { buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
+import { buildFubReengagementNote, buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
+
+it('personalizes the exact reengagement message with the verified MC contact details', () => {
+  expect(buildFubReengagementNote('referral', ' Taylor ', { name: 'Chris Leo' })).toEqual({
+    key: 'referrio-reengagement:referral', label: 'Reengaged with AFC',
+    body: 'Reengaged with AFC - back on the scene! Reach out to the MC to touch base before following up with Taylor. The MC is Chris Leo, christopher.leo@americanfinancing.net, 720-213-3005',
+  });
+  expect(buildFubReengagementNote('referral', 'Taylor', { name: 'Unknown MC' })).toBeNull();
+  expect(buildFubReengagementNote('referral', '', { name: 'Chris Leo' })).toBeNull();
+});
 
 it.each(['ChristopherL', 'ChrisL', 'Christopher Leo', 'Chris Leo'])(
   'resolves %s to the supplied full contact details', (name) => {

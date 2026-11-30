@@ -7,6 +7,7 @@ export type ConfirmedHandoff = { personId: number; agentId: number; at: string; 
 export function confirmedHandoff(row: Attempt): ConfirmedHandoff | null {
   const assignment = row.steps.find(step => step.name === 'assign_agent' && step.status === 'succeeded');
   const result = assignment?.result;
+  if (result?.assignmentPreserved === true) return null;
   if (!assignment?.completedAt || !result || result.assignedUserId !== row.fubUserId ||
       !Number.isSafeInteger(row.personId) || row.personId <= 0 || !Number.isSafeInteger(row.fubUserId) || row.fubUserId <= 0) return null;
   const creation = row.steps.find(step => step.name === 'resolve_customer' && step.status === 'succeeded' &&
@@ -22,7 +23,7 @@ export async function readConfirmedHandoffs(days: number, readAt: string): Promi
   const attempts = await FubSendAttempt.find({
     fixtureRunId: 'aha-production',
     steps: { $elemMatch: { name: 'assign_agent', status: 'succeeded', completedAt: { $gte: start, $lte: end } } },
-  }).select('personId fubUserId steps.name steps.status steps.result.created steps.result.personId steps.result.assignedUserId steps.result.previousUserId steps.startedAt steps.completedAt')
+  }).select('personId fubUserId steps.name steps.status steps.result.created steps.result.personId steps.result.assignedUserId steps.result.previousUserId steps.result.assignmentPreserved steps.startedAt steps.completedAt')
     .limit(2001).lean<Attempt[]>();
   if (attempts.length > 2000) throw new Error('Assignment window exceeds the report limit.');
   return attempts.flatMap(attempt => {

@@ -66,11 +66,10 @@ type Consultant = {
 const normalize = (value: string) =>
   value.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-export function buildMortgageConsultantNote(
-  referralId: string,
+function resolveMortgageConsultant(
   consultant: Consultant | null | undefined,
   source?: string | null,
-): MockFubNoteInput | null {
+): { name: string; email: string; phone: string } | null {
   const name = consultant?.name?.trim() || '';
   const email = consultant?.email?.trim() || '';
   // An assigned consultant takes precedence over the historical intake source.
@@ -93,13 +92,34 @@ export function buildMortgageConsultantNote(
     digits.length === 10
       ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`
       : '';
+  return { name: contact?.name || name || 'Not provided', email: contact?.email || email || 'Not provided', phone: phone || 'Not provided' };
+}
+
+export function buildMortgageConsultantNote(
+  referralId: string,
+  consultant: Consultant | null | undefined,
+  source?: string | null,
+): MockFubNoteInput | null {
+  const contact = resolveMortgageConsultant(consultant, source);
+  if (!contact) return null;
   return {
     key: `referrio-mortgage-consultant:${referralId}`,
     label: 'Mortgage consultant contact information',
-    body: [
-      `Mortgage consultant: ${contact?.name || name || 'Not provided'}`,
-      `Email: ${contact?.email || email || 'Not provided'}`,
-      `Phone: ${phone || 'Not provided'}`,
-    ].join('\n'),
+    body: `Mortgage consultant: ${contact.name}\nEmail: ${contact.email}\nPhone: ${contact.phone}`,
+  };
+}
+
+export function buildFubReengagementNote(
+  referralId: string,
+  firstName: string,
+  consultant: Consultant | null | undefined,
+  source?: string | null,
+): MockFubNoteInput | null {
+  const contact = resolveMortgageConsultant(consultant, source);
+  if (!contact || !firstName.trim() || Object.values(contact).includes('Not provided')) return null;
+  return {
+    key: `referrio-reengagement:${referralId}`,
+    label: 'Reengaged with AFC',
+    body: `Reengaged with AFC - back on the scene! Reach out to the MC to touch base before following up with ${firstName.trim()}. The MC is ${contact.name}, ${contact.email}, ${contact.phone}`,
   };
 }

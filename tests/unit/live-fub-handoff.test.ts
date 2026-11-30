@@ -9,6 +9,13 @@ jest.mock('@/models/inbound-referral-message', () => ({ InboundReferralMessage: 
 const originalFetch = global.fetch;
 const originalEnv = process.env;
 
+it('accepts an existing contact source and a preserved agent without demanding tag or lender changes', async () => {
+  global.fetch = jest.fn(async () => Response.json({ personId: 123, created: false }));
+  await expect(createLiveFubClient(72).resolveCustomer({ referralId: 'referral', customer: { firstName: 'Test', lastName: 'Client', name: 'Test Client', email: 'fixture@example.test', phone: '' }, allowReengagement: true, leadSource: 'AFC', operationKey: 'resolve' })).resolves.toMatchObject({ created: false });
+  global.fetch = jest.fn(async () => Response.json({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true }));
+  await expect(createLiveFubClient(72).assignAgent({ personId: 123, fubUserId: 72, preserveExistingAssignment: true, tags: ['AFCLead'], assignedLenderId: 6, operationKey: 'assign' })).resolves.toMatchObject({ assignedUserId: 99 });
+});
+
 it('requires AFC creation confirmation and blocks a blind resend if it is missing', async () => {
   const input = { referralId: 'referral', customer: { firstName: 'Test', lastName: 'Client', name: 'Test Client', email: 'fixture@example.test', phone: '' }, leadSource: 'AFC' as const, operationKey: 'resolve' };
   global.fetch = jest.fn(async () => Response.json({ personId: 123, created: true, source: 'Referrio' }));

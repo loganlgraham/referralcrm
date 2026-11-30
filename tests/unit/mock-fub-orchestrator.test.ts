@@ -114,6 +114,48 @@ function successfulClient(
 }
 
 describe('mock FUB approval orchestrator', () => {
+  it.each([null, 501])('sends only the reengagement note for an existing assigned contact (link %s)', async (existingPersonId) => {
+    const repository = createRepository();
+    const note = { key: 'reengagement', label: 'Reengaged with AFC', body: 'Personalized MC contact details' };
+    const client = successfulClient({
+      resolveCustomer: jest.fn(async () => ({ personId: 501, created: false })),
+      assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })),
+    });
+    const input = { ...approval, existingPersonId, allowReengagement: true, reengagementNote: note };
+    const result = await runMockFubApproval(input, { repository, client });
+    expect(result.status).toBe('success');
+    expect(result.steps.find(step => step.name === 'populate_fields')?.status).toBe('skipped');
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ preserveExistingAssignment: true }));
+    expect(client.populateFields).not.toHaveBeenCalled();
+    expect(client.addNote).toHaveBeenCalledWith(expect.objectContaining({ personId: 501, note }));
+    await runMockFubApproval(input, { repository, client });
+    expect(client.addNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves new-contact and OOS assignment behavior', async () => {
+    for (const input of [{ ...approval, allowReengagement: true }, { ...approval, existingPersonId: 501, allowReengagement: false }]) {
+      const client = successfulClient();
+      expect((await runMockFubApproval(input, { repository: createRepository(), client })).status).toBe('success');
+      expect(client.assignAgent).toHaveBeenCalledWith(expect.not.objectContaining({ preserveExistingAssignment: true }));
+      expect(client.populateFields).toHaveBeenCalledTimes(1);
+      expect(client.addNote).toHaveBeenCalledWith(expect.objectContaining({ note: approval.note }));
+    }
+  });
+
+  it('retries only a definitively rejected reengagement note and blocks uncertain retries', async () => {
+    for (const certainty of ['definitive', 'ambiguous'] as const) {
+      const repository = createRepository();
+      const addNote = jest.fn().mockRejectedValueOnce(new MockFubOperationError(certainty, 'note_error', 'Note unavailable')).mockResolvedValue({ created: true });
+      const client = successfulClient({ addNote, assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })) });
+      const input = { ...approval, existingPersonId: 501, allowReengagement: true, reengagementNote: { key: 'reengagement', label: 'Reengaged', body: 'Details' } };
+      await runMockFubApproval(input, { repository, client });
+      const retry = await runMockFubApproval(input, { repository, client });
+      expect(retry.status).toBe(certainty === 'definitive' ? 'success' : 'ambiguous');
+      expect(client.assignAgent).toHaveBeenCalledTimes(1);
+      expect(client.populateFields).not.toHaveBeenCalled();
+      expect(addNote).toHaveBeenCalledTimes(certainty === 'definitive' ? 2 : 1);
+    }
+  });
   it.each([null, 501])('sends AFC on creation and preserves existing linked customer sources (%s)', async (existingPersonId) => {
     const repository = createRepository();
     const client = successfulClient();

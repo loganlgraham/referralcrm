@@ -1,7 +1,7 @@
 import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
 import { createLiveFubClient, getFubAgentChoices, liveFubEnabled, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
 import { createHash } from 'node:crypto';
-import { buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
+import { buildFubReengagementNote, buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 
 import { Types } from 'mongoose';
@@ -102,6 +102,8 @@ type LoadedApproval = {
   intakeFields: Record<string, string>;
   leadSource?: 'AFC';
   mortgageConsultantNote: MockFubNoteInput | null;
+  allowReengagement: boolean;
+  reengagementNote: MockFubNoteInput | null;
   inboundMessageId?: string;
 };
 
@@ -237,6 +239,8 @@ async function loadApproval(
     leadSource: route === 'AHA' && selectedAgent && typeof selectedAgent === 'object'
       && 'ahaDesignation' in selectedAgent && selectedAgent.ahaDesignation === 'AHA' ? 'AFC' : undefined,
     mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source),
+    allowReengagement: route === 'AHA',
+    reengagementNote: buildFubReengagementNote(referralId, String(borrower.firstName || '').trim() || String(borrower.name || '').trim().split(/\s+/)[0], referral.lender, referral.source),
     selectionSource: referral.agentSelectionSource === 'manual' ? 'manual' : 'auto',
     fubUserId: mapping.state === 'ready' ? mapping.fubUserId : null,
     mappingState: mapping.state,
@@ -445,22 +449,32 @@ export async function approveMockFubSend(input: {
     selectionSource: loaded.selectionSource,
     fields: loaded.intakeFields,
   });
-  if (live && loaded.inboundMessageId) {
-    try {
-      const intake = await readIntakeForHandoff(loaded.inboundMessageId);
-      loaded.intakeFields = { ...intake.fields, ...loaded.intakeFields };
-      note.label = 'Original Referrio intake email';
-      note.body = intake.note;
-    } catch {
-      return serviceError(503, 'fixture_unavailable', 'The original intake email could not be retrieved. Retry after it is available.');
-    }
-  }
   const repository = createMongooseMockFubAttemptRepository(live);
   const baseClient = live ? createLiveFubClient(loaded.fubUserId) : createMockFubClient({
     fixtureRunId,
     repository: createMongooseMockFubPersonRepository(),
     behavior: fixtureBehavior(loaded.referralId),
   });
+  // Load the original email only for a normal handoff; reengagement sends one note.
+  let intakePromise: ReturnType<typeof readIntakeForHandoff> | undefined;
+  const originalIntake = () => {
+    if (!live || !loaded.inboundMessageId) return null;
+    intakePromise ??= readIntakeForHandoff(loaded.inboundMessageId).catch(() => {
+      throw new MockFubOperationError('definitive', 'intake_unavailable', 'The original intake email could not be retrieved. Retry after it is available.', 503);
+    });
+    return intakePromise;
+  };
+  const client = {
+    ...baseClient,
+    populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
+      const intake = await originalIntake();
+      return baseClient.populateFields({ ...operation, fields: intake ? { ...intake.fields, ...operation.fields } : operation.fields });
+    },
+    addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
+      const intake = operation.note.key === note.key ? await originalIntake() : null;
+      return baseClient.addNote({ ...operation, note: intake ? { ...operation.note, label: 'Original Referrio intake email', body: intake.note } : operation.note });
+    },
+  };
   let result: MockFubApprovalResult;
   try {
     result = await runMockFubApproval(
@@ -480,9 +494,11 @@ export async function approveMockFubSend(input: {
         leadSource: loaded.leadSource,
         assignedLenderId: AFC_FUB_LENDER_ID,
         mortgageConsultantNote: loaded.mortgageConsultantNote,
+        allowReengagement: loaded.allowReengagement,
+        reengagementNote: loaded.reengagementNote,
         note,
       },
-      { repository, client: baseClient },
+      { repository, client },
     );
   } catch (error) {
     if (error instanceof MockFubApprovalContextMismatchError) {
@@ -545,7 +561,9 @@ export async function sendOnPair(referralId: string, session: Session, expectedA
     const send = await approveMockFubSend({ ...input, expectedAgentId, approvalKey: preview.preview.approvalKey });
     if (!send.ok) return { sent: false, message: 'Paired saved. ' + send.message };
     const { status, steps } = send.result;
-    if (status === 'success') return { sent: true, message: 'Paired and sent to Follow Up Boss.' };
+    if (status === 'success') return { sent: true, message: steps.some(step => step.name === 'assign_agent' && step.result?.assignmentPreserved === true)
+      ? 'Reengagement note added in Follow Up Boss. The current agent was kept.'
+      : 'Paired and sent to Follow Up Boss.' };
     const failed = steps.find(step => step.errorMessage);
     return { sent: false, message: 'Paired saved. ' + (failed?.errorMessage ?? 'Check the Follow Up Boss handoff on the referral.') };
   } catch (error) {
