@@ -45,6 +45,14 @@ it('preserves an explicitly reported automation access restriction from the trus
   });
 });
 
+it('requires confirmation of the lender as well as both OOS tags', async () => {
+  const input = { personId: 123, fubUserId: 72, assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'], operationKey: 'assign' };
+  global.fetch = jest.fn(async () => Response.json({ assignedUserId: 72, tags: input.tags }));
+  await expect(createLiveFubClient(72).assignAgent(input)).rejects.toMatchObject({ code: 'fub_lender_unconfirmed' });
+  global.fetch = jest.fn(async () => Response.json({ assignedUserId: 72, assignedLenderId: 6, tags: input.tags }));
+  await expect(createLiveFubClient(72).assignAgent(input)).resolves.toMatchObject({ assignedLenderId: 6 });
+});
+
 it.each([
   { status: 403, code: undefined },
   { status: 403, code: 'invalid_signature' },

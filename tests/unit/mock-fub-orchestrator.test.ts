@@ -114,6 +114,34 @@ function successfulClient(
 }
 
 describe('mock FUB approval orchestrator', () => {
+  it('retries only the separate consultant note after a definitive failure', async () => {
+    const repository = createRepository();
+    const note = { key: 'consultant', label: 'Mortgage consultant', body: 'Consultant contact details' };
+    const addNote = jest.fn()
+      .mockResolvedValueOnce({ created: true })
+      .mockRejectedValueOnce(new MockFubOperationError('definitive', 'rejected', 'Note rejected'))
+      .mockResolvedValueOnce({ created: true });
+    const client = successfulClient({ addNote });
+    const input = { ...approval, mortgageConsultantNote: note, assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'] };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('partial_failure');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect(addNote.mock.calls.map(([call]) => call.note.key)).toEqual([approval.note.key, note.key, note.key]);
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'] }));
+    expect(addNote.mock.calls[1][0].operationKey).toBe(addNote.mock.calls[2][0].operationKey);
+    expect(addNote.mock.calls[0][0].operationKey).not.toBe(addNote.mock.calls[1][0].operationKey);
+  });
+
+  it('blocks resending either note when the consultant note outcome is uncertain', async () => {
+    const repository = createRepository();
+    const addNote = jest.fn().mockResolvedValueOnce({ created: true })
+      .mockRejectedValueOnce(new MockFubOperationError('ambiguous', 'timeout', 'Unknown note result'));
+    const client = successfulClient({ addNote });
+    const input = { ...approval, mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' } };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect(addNote).toHaveBeenCalledTimes(2);
+  });
   it('includes the OOS tag in the journaled assignment and does not repeat it on retry', async () => {
     const repository = createRepository();
     const client = successfulClient();

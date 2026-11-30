@@ -93,9 +93,12 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
     resolveCustomer: (input) =>
       perform('resolve_customer', { ...input, fubUserId }),
     assignAgent: async (input) => {
-      const result = await perform<{ previousUserId: number | null; assignedUserId: number; tags?: string[] }>('assign_agent', input);
+      const result = await perform<{ previousUserId: number | null; assignedUserId: number; tags?: string[]; assignedLenderId?: number | null }>('assign_agent', input);
       if (input.tags?.some((tag) => !result.tags?.includes(tag))) {
         throw new MockFubOperationError('definitive', 'fub_tags_unconfirmed', 'Follow Up Boss did not confirm the referral tag. Retry the send.');
+      }
+      if (input.assignedLenderId && result.assignedLenderId !== input.assignedLenderId) {
+        throw new MockFubOperationError('definitive', 'fub_lender_unconfirmed', 'Follow Up Boss did not confirm Logan Graham as lender. Retry the send.');
       }
       return result;
     },

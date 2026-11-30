@@ -11,6 +11,9 @@ export type VerifiedAgentMapping =
 
 export const AHA_OOS_FUB_ASSIGNEE = 'Kristen Truong';
 export const AHA_OOS_FUB_TAG = 'OOS Referral';
+export const AFC_LEAD_FUB_TAG = 'AFCLead';
+// Verified in AHA account 1846967076: Logan's American Financing Lender user.
+export const AFC_FUB_LENDER_ID = 6;
 
 /** Resolve the coordinator in the verified account; never fall back to the paired agent. */
 export function resolveOosFubMapping(users: readonly { id: number; name: string }[]): VerifiedAgentMapping {
@@ -37,6 +40,7 @@ export type MockFubNoteInput = {
   key: string;
   label: string;
   body: string;
+  referralUrl?: string;
 };
 
 export function resolveVerifiedAgentMapping(
@@ -127,6 +131,7 @@ export function buildFubIntakeSummary(input: {
   return {
     key: `referrio-aha-intake:${input.referralId}`,
     label: 'Referrio AHA intake summary',
+    referralUrl: `https://referrio.app/referrals/${input.referralId}`,
     body: [
       `Customer: ${input.customerName}`,
       `Selected agent: ${selectionLabel}`,

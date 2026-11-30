@@ -26,9 +26,11 @@ export type MockFubApprovalInput = {
   selectionSource: 'auto' | 'manual';
   fubUserId: number;
   tags?: string[];
+  assignedLenderId?: number;
   existingPersonId: number | null;
   intakeFields: Record<string, string>;
   note: MockFubNoteInput;
+  mortgageConsultantNote?: MockFubNoteInput | null;
 };
 
 export type MockFubClient = {
@@ -41,8 +43,9 @@ export type MockFubClient = {
     personId: number;
     fubUserId: number;
     tags?: string[];
+    assignedLenderId?: number;
     operationKey: string;
-  }): Promise<{ previousUserId: number | null; assignedUserId: number; tags?: string[] }>;
+  }): Promise<{ previousUserId: number | null; assignedUserId: number; tags?: string[]; assignedLenderId?: number | null }>;
   populateFields(input: {
     personId: number;
     fields: Record<string, string>;
@@ -113,6 +116,7 @@ async function executeStep(
   input: MockFubApprovalInput,
   attempt: MockFubSendAttemptRecord,
   client: MockFubClient,
+  checkpoint: () => Promise<void>,
 ): Promise<Record<string, unknown>> {
   switch (stepName) {
     case 'resolve_customer': {
@@ -133,6 +137,7 @@ async function executeStep(
         personId: requirePersonId(attempt),
         fubUserId: input.fubUserId,
         ...(input.tags?.length ? { tags: input.tags } : {}),
+        ...(input.assignedLenderId ? { assignedLenderId: input.assignedLenderId } : {}),
         operationKey: step.operationKey,
       });
     case 'populate_fields':
@@ -141,12 +146,28 @@ async function executeStep(
         fields: input.intakeFields,
         operationKey: step.operationKey,
       });
-    case 'add_note':
-      return client.addNote({
-        personId: requirePersonId(attempt),
-        note: input.note,
-        operationKey: step.operationKey,
-      });
+    case 'add_note': {
+      // Persist the intake receipt before sending the separate consultant note.
+      // A definitive consultant-note failure can then retry without duplicating intake.
+      if (!step.result?.intakeNoteComplete) {
+        const result = await client.addNote({
+          personId: requirePersonId(attempt),
+          note: input.note,
+          operationKey: step.operationKey,
+        });
+        step.result = { ...result, intakeNoteComplete: true };
+        if (input.mortgageConsultantNote) await checkpoint();
+      }
+      if (input.mortgageConsultantNote) {
+        const result = await client.addNote({
+          personId: requirePersonId(attempt),
+          note: input.mortgageConsultantNote,
+          operationKey: `${step.operationKey}:mortgage_consultant:add_note`,
+        });
+        return { ...step.result, mortgageConsultantNoteComplete: true, mortgageConsultantNoteCreated: result.created };
+      }
+      return step.result;
+    }
     default: {
       const exhaustive: never = stepName;
       throw new Error(`Unhandled mock FUB step: ${exhaustive}`);
@@ -222,8 +243,12 @@ export async function runMockFubApproval(
       throw new Error('Mock FUB journal lost the running step.');
     }
 
+    const runningStep = step;
     try {
-      const result = await executeStep(step.name, step, input, attempt, dependencies.client);
+      const result = await executeStep(step.name, step, input, attempt, dependencies.client, async () => {
+        runningStep.startedAt = now();
+        await dependencies.repository.save(attempt);
+      });
       step.status = 'succeeded';
       step.result = result;
       step.completedAt = now();

@@ -152,12 +152,14 @@ describe('mock FUB approval preview service', () => {
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     referralFind.mockReturnValue(referralChain({
       org: 'AFC', origin: 'admin', status: 'Paired', borrower: { name: 'Taylor Client' },
+      lender: { name: 'Chris Leo' },
       buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
     }));
     (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true });
     expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
-      selectedAgentId: agentId, existingPersonId: 42, fubUserId: 71,
+      selectedAgentId: agentId, existingPersonId: 42, fubUserId: 71, tags: ['AFCLead'], assignedLenderId: 6,
+      mortgageConsultantNote: expect.objectContaining({ body: expect.stringContaining('Chris Leo') }),
     }), expect.anything());
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, 'different-agent')).resolves.toMatchObject({ sent: false });
     (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', access: { ok: false } });
@@ -177,7 +179,7 @@ describe('mock FUB approval preview service', () => {
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     referralFind.mockReturnValue(referralChain({
       org: 'AHA', ahaBucket: 'AHA', inboundEmail: { channel: 'AHA_OOS', messageId: 'original-email' },
-      status: 'Paired', borrower: { name: 'OOS Client' },
+      status: 'Paired', borrower: { name: 'OOS Client' }, lender: { name: 'Umed Yatimov' },
       buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
     }));
     (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
@@ -187,8 +189,9 @@ describe('mock FUB approval preview service', () => {
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true });
     expect(agentLinkFind).not.toHaveBeenCalled();
     expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
-      selectedAgentId: agentId, selectedAgentName: 'Manual Agent', existingPersonId: 42, fubUserId: 72, tags: ['OOS Referral'],
-      note: expect.objectContaining({ body: 'Original OOS email' }),
+      selectedAgentId: agentId, selectedAgentName: 'Manual Agent', existingPersonId: 42, fubUserId: 72, tags: ['OOS Referral', 'AFCLead'], assignedLenderId: 6,
+      mortgageConsultantNote: expect.objectContaining({ body: 'Mortgage consultant: Umed Yatimov\nEmail: umed.yatimov@americanfinancing.net\nPhone: 303-557-4207' }),
+      note: expect.objectContaining({ body: 'Original OOS email', referralUrl: 'https://referrio.app/referrals/aaaaaaaaaaaaaaaaaaaaaaaa' }),
     }), expect.anything());
 
     (getFubAgentChoices as jest.Mock).mockResolvedValue([{ id: 71, name: 'Manual Agent' }]);

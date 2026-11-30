@@ -1,6 +1,8 @@
 import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
 import { createLiveFubClient, getFubAgentChoices, liveFubEnabled, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
 import { createHash } from 'node:crypto';
+import { buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
+import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 
 import { Types } from 'mongoose';
 import type { Session } from 'next-auth';
@@ -17,6 +19,8 @@ import {
   buildFubIntakeSummary,
   AHA_OOS_FUB_ASSIGNEE,
   AHA_OOS_FUB_TAG,
+  AFC_LEAD_FUB_TAG,
+  AFC_FUB_LENDER_ID,
   resolveOosFubMapping,
   resolveVerifiedAgentMapping,
 } from '@/lib/fub/fub-send-policy';
@@ -96,6 +100,7 @@ type LoadedApproval = {
   existingPersonId: number | null;
   status: string;
   intakeFields: Record<string, string>;
+  mortgageConsultantNote: MockFubNoteInput | null;
   inboundMessageId?: string;
 };
 
@@ -156,7 +161,7 @@ async function loadApproval(
     .select(
       'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
     )
-    .populate('lender', 'name')
+    .populate('lender', 'name email phone')
     .populate('assignedAgent buySideAgent sellSideAgent', 'name ahaDesignation')
     .lean<Record<string, any> | null>();
   if (!referral || referral.deletedAt) {
@@ -227,7 +232,8 @@ async function loadApproval(
     selectedAgentId,
     selectedAgentName: populatedName(selectedAgent),
     fubAssigneeName: route === 'AHA_OOS' ? AHA_OOS_FUB_ASSIGNEE : populatedName(selectedAgent),
-    tags: route === 'AHA_OOS' ? [AHA_OOS_FUB_TAG] : [],
+    tags: route === 'AHA_OOS' ? [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG] : [AFC_LEAD_FUB_TAG],
+    mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source),
     selectionSource: referral.agentSelectionSource === 'manual' ? 'manual' : 'auto',
     fubUserId: mapping.state === 'ready' ? mapping.fubUserId : null,
     mappingState: mapping.state,
@@ -467,6 +473,8 @@ export async function approveMockFubSend(input: {
         tags: loaded.tags,
         existingPersonId: loaded.existingPersonId,
         intakeFields: loaded.intakeFields,
+        assignedLenderId: AFC_FUB_LENDER_ID,
+        mortgageConsultantNote: loaded.mortgageConsultantNote,
         note,
       },
       { repository, client: baseClient },
