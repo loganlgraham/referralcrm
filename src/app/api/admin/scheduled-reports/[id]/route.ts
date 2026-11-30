@@ -5,21 +5,8 @@ import { connectMongo } from '@/lib/mongoose';
 import { requireAdmin } from '@/lib/auth';
 import { ScheduledReport, computeNextRunAt } from '@/models/scheduled-report';
 
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-type PatchPayload = {
-  name?: string;
-  reportName?: string;
-  reportTimeframe?: string;
-  customStartDate?: string | null;
-  customEndDate?: string | null;
-  metrics?: string[];
-  network?: 'ALL' | 'AHA' | 'AHA_OOS' | 'AGIT';
-  recipients?: string[] | string;
-  cadence?: 'daily' | 'weekly' | 'monthly';
-  attachCsv?: boolean;
-  enabled?: boolean;
-};
+import { dashboardReportConfigSchema } from '@/lib/dashboard-report-config';
+import { reportDeliverySchema, reportScheduleSchema } from '@/lib/server/dashboard-report-request';
 
 export async function PATCH(request: NextRequest, context: { params: { id: string } }): Promise<NextResponse> {
   const { id } = context.params;
@@ -35,48 +22,35 @@ export async function PATCH(request: NextRequest, context: { params: { id: strin
     return new NextResponse(message, { status });
   }
 
-  const payload = (await request.json()) as PatchPayload;
-  const update: Record<string, unknown> = {};
-
-  if (payload.name !== undefined) update.name = String(payload.name).trim();
-  if (payload.reportName !== undefined) update.reportName = String(payload.reportName).trim();
-  if (payload.reportTimeframe !== undefined) update.reportTimeframe = payload.reportTimeframe;
-  if (payload.customStartDate !== undefined) update.customStartDate = payload.customStartDate;
-  if (payload.customEndDate !== undefined) update.customEndDate = payload.customEndDate;
-  if (payload.metrics !== undefined) update.metrics = payload.metrics;
-  if (payload.network !== undefined) {
-    const allowedNetworks = new Set(['ALL', 'AHA', 'AHA_OOS', 'AGIT']);
-    if (!allowedNetworks.has(payload.network)) {
-      return new NextResponse('Invalid network filter', { status: 400 });
-    }
-    update.network = payload.network;
+  const payload: unknown = await request.json().catch(() => null);
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    return new NextResponse('Enter a valid report configuration.', { status: 400 });
   }
-  if (payload.attachCsv !== undefined) update.attachCsv = Boolean(payload.attachCsv);
-  if (payload.enabled !== undefined) update.enabled = Boolean(payload.enabled);
-
-  if (payload.recipients !== undefined) {
-    const list = Array.isArray(payload.recipients)
-      ? payload.recipients
-      : String(payload.recipients).split(/[,;]/);
-    const cleaned = Array.from(new Set(list.map((entry) => entry.trim()).filter(Boolean)));
-    const invalid = cleaned.filter((email) => !EMAIL_REGEX.test(email));
-    if (invalid.length > 0) {
-      return new NextResponse(`Invalid recipient email(s): ${invalid.join(', ')}`, { status: 400 });
-    }
-    update.recipients = cleaned;
+  const existing = await ScheduledReport.findById(id).lean();
+  if (!existing) return new NextResponse('Schedule not found', { status: 404 });
+  const proposed = { ...existing, ...payload };
+  const config = dashboardReportConfigSchema.safeParse(proposed);
+  const delivery = reportDeliverySchema.safeParse(proposed);
+  const scheduling = reportScheduleSchema.safeParse(proposed);
+  if (!config.success) return new NextResponse(config.error.issues[0].message, { status: 400 });
+  if (!delivery.success) return new NextResponse(delivery.error.issues[0].message, { status: 400 });
+  if (!scheduling.success) return new NextResponse(scheduling.error.issues[0].message, { status: 400 });
+  const { cadence, enabled, name } = scheduling.data;
+  const update: Record<string, unknown> = {
+    ...config.data,
+    // Mongoose drops undefined update values; explicitly clear obsolete dates.
+    customStartDate: config.data.customStartDate ?? null,
+    customEndDate: config.data.customEndDate ?? null,
+    ...delivery.data,
+    name: name || `${config.data.reportName} (${cadence})`,
+    cadence,
+    enabled
+  };
+  if (cadence !== existing.cadence || (enabled && existing.nextRunAt <= new Date())) {
+    update.nextRunAt = computeNextRunAt(cadence);
   }
 
-  if (payload.cadence !== undefined) {
-    update.cadence = payload.cadence;
-    update.nextRunAt = computeNextRunAt(payload.cadence);
-  } else if (payload.enabled === true) {
-    const existing = await ScheduledReport.findById(id).select('cadence nextRunAt').lean();
-    if (existing && existing.nextRunAt && existing.nextRunAt <= new Date()) {
-      update.nextRunAt = computeNextRunAt(existing.cadence);
-    }
-  }
-
-  const updated = await ScheduledReport.findByIdAndUpdate(id, update, { new: true }).lean();
+  const updated = await ScheduledReport.findByIdAndUpdate(id, update, { new: true, runValidators: true }).lean();
   if (!updated) {
     return new NextResponse('Schedule not found', { status: 404 });
   }

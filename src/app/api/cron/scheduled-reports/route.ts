@@ -65,6 +65,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         reportTimeframe: schedule.reportTimeframe,
         customStartDate: schedule.customStartDate ?? undefined,
         customEndDate: schedule.customEndDate ?? undefined,
+        metricSettings: schedule.metricSettings,
+        upcomingClosingDays: schedule.upcomingClosingDays ?? 7,
         metrics: schedule.metrics as DashboardReportMetricId[],
         network: schedule.network as NetworkFilter,
         origin,

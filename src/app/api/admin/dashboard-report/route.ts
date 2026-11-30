@@ -4,61 +4,18 @@ import { connectMongo } from '@/lib/mongoose';
 import { requireAdmin } from '@/lib/auth';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
 import { getAppOrigin } from '@/lib/server/app-origin';
-import {
-  buildDashboardReport,
-  type BuildDashboardReportInput,
-  type DashboardReportMetricId,
-  type NetworkFilter
-} from '@/lib/server/dashboard-report';
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-
-type ReportPayload = {
-  reportName?: string;
-  reportTimeframe?: string;
-  customStartDate?: string;
-  customEndDate?: string;
-  metrics?: DashboardReportMetricId[];
-  network?: NetworkFilter;
-  /** Comma-separated string OR array of email addresses. */
-  recipients?: string | string[];
-  /** Backward-compat single recipient. */
-  recipient?: string;
-  attachCsv?: boolean;
-};
-
-function parseRecipients(payload: ReportPayload): string[] {
-  const raw: string[] = [];
-  if (Array.isArray(payload.recipients)) {
-    raw.push(...payload.recipients);
-  } else if (typeof payload.recipients === 'string') {
-    raw.push(...payload.recipients.split(/[,;]/));
-  }
-  if (payload.recipient) raw.push(payload.recipient);
-
-  const cleaned = Array.from(
-    new Set(raw.map((entry) => entry.trim()).filter((entry) => entry.length > 0))
-  );
-  return cleaned;
-}
+import { buildDashboardReport } from '@/lib/server/dashboard-report';
+import { dashboardReportConfigSchema } from '@/lib/dashboard-report-config';
+import { reportDeliverySchema } from '@/lib/server/dashboard-report-request';
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const payload = (await request.json()) as ReportPayload;
-
-  const metrics = (payload.metrics ?? []).filter(Boolean);
-  if (!metrics.length) {
-    return new NextResponse('Select at least one metric to include.', { status: 400 });
-  }
-
-  const recipients = parseRecipients(payload);
-  if (recipients.length === 0) {
-    return new NextResponse('At least one recipient email is required.', { status: 400 });
-  }
-
-  const invalid = recipients.filter((email) => !EMAIL_REGEX.test(email));
-  if (invalid.length > 0) {
-    return new NextResponse(`Invalid recipient email(s): ${invalid.join(', ')}`, { status: 400 });
-  }
+  const payload: unknown = await request.json().catch(() => null);
+  const config = dashboardReportConfigSchema.safeParse(payload);
+  const delivery = reportDeliverySchema.safeParse(payload);
+  if (!config.success) return new NextResponse(config.error.issues[0].message, { status: 400 });
+  if (!delivery.success) return new NextResponse(delivery.error.issues[0].message, { status: 400 });
+  const { recipients, attachCsv } = delivery.data;
+  const { reportName } = config.data;
 
   await connectMongo();
 
@@ -73,25 +30,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return new NextResponse('Email is not configured for this environment.', { status: 503 });
   }
 
-  const reportName = payload.reportName?.trim() || 'Performance dashboard export';
-  const reportTimeframe = payload.reportTimeframe || 'This month';
-  const network: NetworkFilter = payload.network ?? 'ALL';
-  const attachCsv = Boolean(payload.attachCsv);
-
-  const buildInput: BuildDashboardReportInput = {
-    reportName,
-    reportTimeframe,
-    customStartDate: payload.customStartDate,
-    customEndDate: payload.customEndDate,
-    metrics,
-    network,
-    origin: getAppOrigin(request),
-    auth: { kind: 'cookie', cookie: request.headers.get('cookie') ?? '' }
-  };
-
   let report;
   try {
-    report = await buildDashboardReport(buildInput);
+    report = await buildDashboardReport({
+      ...config.data,
+      origin: getAppOrigin(request),
+      auth: { kind: 'cookie', cookie: request.headers.get('cookie') ?? '' }
+    });
   } catch (err) {
     console.error('Failed to build dashboard report', err);
     return new NextResponse('Unable to build dashboard report.', { status: 500 });

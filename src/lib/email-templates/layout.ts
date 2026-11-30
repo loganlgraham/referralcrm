@@ -16,6 +16,7 @@ export type EmailRenderInput = {
   heading?: string;
   bodyHtml: string;
   footerNote?: string;
+  assetOrigin?: string;
 };
 
 const GUTTER = 28;
@@ -35,7 +36,7 @@ export function renderEmailHtml(input: EmailRenderInput): string {
   const heading = input.heading
     ? `<h1 style="margin:0 0 20px 0;font-family:${EMAIL_FONT_STACK};font-size:24px;font-weight:600;line-height:32px;letter-spacing:-0.02em;color:${EMAIL_COLORS.foreground};">${escapeHtml(input.heading)}</h1>`
     : '';
-  const origin = getAppOrigin();
+  const origin = (input.assetOrigin ?? getAppOrigin()).replace(/\/$/, '');
   const iconUrl = `${origin}${EMAIL_ICON_PATH}`;
   const wordmarkUrl = `${origin}${EMAIL_WORDMARK_PATH}`;
 

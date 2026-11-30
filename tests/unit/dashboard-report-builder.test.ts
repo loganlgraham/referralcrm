@@ -1,11 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, jest } from '@jest/globals';
 import { Types } from 'mongoose';
+import { buildDashboardReport } from '@/lib/server/dashboard-report';
 
 const referralFindMock = jest.fn();
 const referralAggregateMock = jest.fn();
 const paymentFindMock = jest.fn();
 const agentFindMock = jest.fn();
 const lenderFindMock = jest.fn();
+const operationalSectionsMock = jest.fn();
+
+jest.mock('@/lib/server/dashboard-report-operations', () => ({
+  buildOperationalReportSections: (...args: unknown[]) => operationalSectionsMock(...args)
+}));
 
 jest.mock('@/models/referral', () => ({
   Referral: {
@@ -49,6 +55,7 @@ describe('buildDashboardReport', () => {
     paymentFindMock.mockReturnValue(buildLeanQuery([]));
     agentFindMock.mockReturnValue(buildLeanQuery([]));
     lenderFindMock.mockReturnValue(buildLeanQuery([]));
+    operationalSectionsMock.mockResolvedValue([]);
   });
 
   afterEach(() => {
@@ -97,7 +104,6 @@ describe('buildDashboardReport', () => {
 
   it('drops "Unknown" and zero-revenue rows from the geography section', async () => {
     mockDashboardResponse();
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     const report = await buildDashboardReport({
       reportName: 'Test',
@@ -146,7 +152,6 @@ describe('buildDashboardReport', () => {
       ])
     );
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     const report = await buildDashboardReport({
       reportName: 'Test',
@@ -207,7 +212,6 @@ describe('buildDashboardReport', () => {
       ])
     );
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     const report = await buildDashboardReport({
       reportName: 'Test',
@@ -218,10 +222,11 @@ describe('buildDashboardReport', () => {
     });
 
     const section = report.sections.find((s) => s.id === 'preApprovals');
-    expect(section?.rows).toEqual([
+    expect(section?.rows).toEqual(expect.arrayContaining([
+      { label: 'Total transfers', value: '10' },
       { label: 'Karim L', value: '7 transfers' },
       { label: 'Umed Y', value: '3 transfers' }
-    ]);
+    ]));
   });
 
   it('summary section splits Under Contract into attached/total with AHA/AHA OOS/AGIT breakdown', async () => {
@@ -253,7 +258,6 @@ describe('buildDashboardReport', () => {
       ])
     );
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     const report = await buildDashboardReport({
       reportName: 'Test',
@@ -280,7 +284,6 @@ describe('buildDashboardReport', () => {
   it('excludes terminated payments from Under Contract counts via the query filter', async () => {
     mockDashboardResponse();
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     await buildDashboardReport({
       reportName: 'Test',
@@ -318,7 +321,6 @@ describe('buildDashboardReport', () => {
 
     agentFindMock.mockReturnValueOnce(buildLeanQuery([{ _id: agentAhaId, ahaDesignation: 'AHA' }]));
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     const report = await buildDashboardReport({
       reportName: 'Test',
@@ -349,7 +351,6 @@ describe('buildDashboardReport', () => {
     );
     agentFindMock.mockReturnValueOnce(buildLeanQuery([{ _id: agentId, ahaDesignation: null }]));
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     const report = await buildDashboardReport({
       reportName: 'Test',
@@ -369,7 +370,6 @@ describe('buildDashboardReport', () => {
   it('requests the dashboard with an explicit custom range for "This week"', async () => {
     mockDashboardResponse();
 
-    const { buildDashboardReport } = await import('@/lib/server/dashboard-report');
 
     await buildDashboardReport({
       reportName: 'Test',
@@ -388,4 +388,128 @@ describe('buildDashboardReport', () => {
     expect(requestedUrl.searchParams.get('start')).toBeTruthy();
     expect(requestedUrl.searchParams.get('end')).toBeTruthy();
   });
+
+  it('resolves separate quarter, YTD and previous-week windows and prints each across outputs', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-11-30T15:00:00.000Z'));
+    try {
+      mockDashboardResponse();
+      const report = await buildDashboardReport({
+        reportName: 'Weekly overview', reportTimeframe: 'This month',
+        metrics: ['closeRate', 'revenue', 'contracts', 'preApprovals'],
+        metricSettings: {
+          closeRate: { timeframe: 'Last quarter' }, revenue: { timeframe: 'Year to date' },
+          contracts: { timeframe: 'Last week' }, preApprovals: { timeframe: 'Last week' }
+        },
+        origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: 'session=test' }
+      });
+      expect(report.windowLabel).toBe('Custom section dates');
+      expect(report.sections.map((section) => section.id)).toEqual(['closeRate', 'revenue', 'contracts', 'preApprovals']);
+      expect(report.sections[0].windowLabel).toBe('Last quarter · Jul 1, 2026 – Sep 30, 2026');
+      expect(report.sections[1].windowLabel).toBe('Year to date · Jan 1, 2026 – Nov 30, 2026');
+      expect(report.sections[2].windowLabel).toBe('Last week · Nov 23, 2026 – Nov 29, 2026');
+      const fetchMock = global.fetch as unknown as jest.Mock;
+      const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url)));
+      expect(urls).toHaveLength(2);
+      expect(urls.every((url) => url.searchParams.get('timeframe') === 'custom')).toBe(true);
+      expect(urls.map((url) => url.searchParams.get('start'))).toEqual([
+        '2026-07-01T06:00:00.000Z', '2026-01-01T07:00:00.000Z'
+      ]);
+      expect(paymentFindMock).toHaveBeenCalledWith(expect.objectContaining({
+        underContractDate: { $gte: new Date('2026-11-23T07:00:00.000Z'), $lte: new Date('2026-11-30T06:59:59.999Z') }
+      }));
+      for (const output of [report.html, report.text, report.csv]) {
+        expect(output).toContain('Jul 1, 2026');
+        expect(output).toContain('Jan 1, 2026');
+        expect(output).toContain('Nov 23, 2026');
+      }
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('shares one dashboard request for sections with the same effective dates', async () => {
+    mockDashboardResponse();
+    await buildDashboardReport({
+      reportName: 'Same window', reportTimeframe: 'Year to date', metrics: ['closeRate', 'revenue', 'geography'],
+      metricSettings: { closeRate: { timeframe: 'Year to date' } },
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('groups transferred referrals by their intake channel and respects the selected channel filter', async () => {
+    const lenderId = new Types.ObjectId();
+    const agentId = new Types.ObjectId();
+    const referrals = [
+      { _id: new Types.ObjectId(), lender: lenderId, origin: 'admin', assignedAgent: agentId, inboundEmail: { channel: 'AHA_OOS' } },
+      { _id: new Types.ObjectId(), lender: lenderId, origin: 'admin', assignedAgent: agentId, inboundEmail: { channel: 'AHA' } }
+    ];
+    referralFindMock.mockReturnValue(buildLeanQuery(referrals));
+    agentFindMock.mockReturnValue(buildLeanQuery([{ _id: agentId, ahaDesignation: 'AGIT' }]));
+    lenderFindMock.mockReturnValue(buildLeanQuery([{ _id: lenderId, name: 'Example MC' }]));
+    const report = await buildDashboardReport({
+      reportName: 'Transfers', reportTimeframe: 'Last week', metrics: ['preApprovals'], network: 'AHA_OOS',
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
+    expect(rows).toEqual({ 'Total transfers': '1', AHA: '0', 'AHA OOS': '1', AGIT: '0', 'Example MC': '1 transfer' });
+  });
+
+  it('breaks contracts down by referral channel even when the closing agent has another designation', async () => {
+    const referralId = new Types.ObjectId();
+    const agentId = new Types.ObjectId();
+    paymentFindMock.mockReturnValue(buildLeanQuery([
+      { referralId, agentId, usedAssignedAgent: true, side: 'buy' },
+      { referralId, agentId, usedAssignedAgent: true, side: 'buy' }
+    ]));
+    referralFindMock.mockReturnValue(buildLeanQuery([
+      { _id: referralId, assignedAgent: agentId, origin: 'admin', inboundEmail: { channel: 'AHA_OOS' } }
+    ]));
+    agentFindMock.mockReturnValue(buildLeanQuery([{ _id: agentId, ahaDesignation: 'AGIT' }]));
+    const report = await buildDashboardReport({
+      reportName: 'Contracts', reportTimeframe: 'Last week', metrics: ['contracts'], network: 'AHA_OOS',
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
+    expect(rows['Referrals entering contract']).toBe('1');
+    expect(rows['AHA OOS']).toBe('1');
+    expect(rows.AGIT).toBe('0');
+    expect(rows['Using the assigned agent']).toBe('1');
+  });
+
+  it('preserves deal links and agent designation in HTML, text, and CSV while escaping content', async () => {
+    const url = 'https://referrio.app/referrals/referral-1#deal-deal-1';
+    operationalSectionsMock.mockResolvedValue([{
+      id: 'upcomingClosings', title: 'Upcoming closings', windowLabel: 'Next 7 days',
+      rows: [{ label: '<script>Client</script>', value: '$1,500', description: 'Agent: Pat & Co · AHA OOS', links: [{ label: 'View deal', url }] }]
+    }]);
+    const report = await buildDashboardReport({
+      reportName: 'Closings', reportTimeframe: 'Last quarter', metrics: ['upcomingClosings'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(operationalSectionsMock).toHaveBeenCalledWith(expect.objectContaining({ upcomingClosingDays: 7 }));
+    expect(report.html).not.toContain('<script>');
+    expect(report.html).toContain('&lt;script&gt;');
+    for (const output of [report.html, report.text, report.csv]) {
+      expect(output).toContain(url);
+      expect(output).toContain('AHA OOS');
+      expect(output).toContain('Next 7 days');
+    }
+  });
+
+
+  it('uses publicly hosted brand images and readable channel labels in each format', async () => {
+    mockDashboardResponse();
+    for (const [network, label] of [['ALL', 'All channels'], ['AHA_OOS', 'AHA OOS']] as const) {
+      const report = await buildDashboardReport({
+        reportName: 'Preview', reportTimeframe: 'Year to date', metrics: ['closeRate'], network,
+        origin: 'http://localhost:3000', auth: { kind: 'cookie', cookie: '' }
+      });
+      expect(report.html).toContain('src="https://referrio.app/brand/email-icon.png"');
+      expect(report.html).toContain('src="https://referrio.app/brand/email-wordmark.png"');
+      expect(report.html).not.toContain('src="http://localhost');
+      expect(report.html).toContain(`Network: ${label}`);
+      expect(report.text).toContain(`Network: ${label}`);
+      expect(report.csv).toContain(`"Network","${label}"`);
+    }
+  });
+
 });

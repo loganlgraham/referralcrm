@@ -3,7 +3,8 @@ import { describe, expect, it } from '@jest/globals';
 import {
   getPreviousPeriodRange,
   getReferralTimeframeAnchor,
-  parseTimeframe
+  parseTimeframe,
+  isWithinTimeframe
 } from '@/lib/server/dashboard/timeframe';
 
 describe('getReferralTimeframeAnchor', () => {
@@ -76,5 +77,25 @@ describe('getPreviousPeriodRange last_week / next_week / last_month', () => {
       if (!prev || !timeframe.start) continue;
       expect(prev.end.getTime()).toBeLessThan(timeframe.start.getTime());
     }
+  });
+});
+
+
+describe('custom report boundaries', () => {
+  it('preserves exact Mountain-time instants supplied by report sections', () => {
+    const timeframe = parseTimeframe('custom', '2026-11-23T07:00:00.000Z', '2026-11-30T06:59:59.999Z');
+    expect(timeframe.start?.toISOString()).toBe('2026-11-23T07:00:00.000Z');
+    expect(timeframe.end?.toISOString()).toBe('2026-11-30T06:59:59.999Z');
+    expect(isWithinTimeframe(new Date('2026-11-23T06:59:59.999Z'), timeframe)).toBe(false);
+    expect(isWithinTimeframe(new Date('2026-11-30T06:59:59.999Z'), timeframe)).toBe(true);
+    expect(isWithinTimeframe(new Date('2026-11-30T07:00:00.000Z'), timeframe)).toBe(false);
+  });
+
+  it('continues expanding date-only dashboard custom ranges to full days', () => {
+    const timeframe = parseTimeframe('custom', '2026-11-23', '2026-11-29');
+    expect(timeframe.start?.getHours()).toBe(0);
+    expect(timeframe.end?.getHours()).toBe(23);
+    expect(timeframe.end?.getMinutes()).toBe(59);
+    expect(timeframe.end?.getMilliseconds()).toBe(999);
   });
 });

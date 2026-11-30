@@ -1,0 +1,155 @@
+import { Types } from 'mongoose';
+
+import { buildOperationalReportSections, operationalClosingDay, outstandingReferralFeeCents } from '@/lib/server/dashboard-report-operations';
+import { Agent } from '@/models/agent';
+import { Payment } from '@/models/payment';
+import { Referral } from '@/models/referral';
+
+jest.mock('@/models/agent', () => ({ Agent: { find: jest.fn() } }));
+jest.mock('@/models/payment', () => ({ Payment: { find: jest.fn() } }));
+jest.mock('@/models/referral', () => ({ Referral: { find: jest.fn() } }));
+
+const query = (rows: unknown[]) => ({ select: jest.fn().mockReturnValue({ lean: jest.fn().mockResolvedValue(rows) }) });
+const paymentFind = Payment.find as jest.Mock;
+const referralFind = Referral.find as jest.Mock;
+const agentFind = Agent.find as jest.Mock;
+
+const referralId = new Types.ObjectId();
+const agentId = new Types.ObjectId();
+const now = new Date('2026-11-30T19:00:00Z');
+
+const payment = (overrides: Record<string, unknown> = {}) => ({
+  _id: new Types.ObjectId(),
+  referralId,
+  agentId,
+  status: 'closed',
+  closingDate: new Date('2026-11-23T07:00:00Z'),
+  expectedAmountCents: 250_000,
+  receivedAmountCents: 0,
+  referralFeeBasisPoints: 2500,
+  usedAssignedAgent: true,
+  propertyAddress: '123 Main Street',
+  ...overrides
+});
+
+describe('operational dashboard report sections', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+    paymentFind.mockReturnValue(query([]));
+    referralFind.mockReturnValue(query([{ _id: referralId, borrower: { name: 'Jamie Buyer' }, assignedAgent: agentId, origin: 'admin' }]));
+    agentFind.mockReturnValue(query([{ _id: agentId, name: 'Alex Agent', ahaDesignation: 'AHA_OOS' }]));
+  });
+
+  it('keeps UTC date-only imports on their written date and evaluates real instants in Mountain time', () => {
+    expect(operationalClosingDay('2026-11-30T00:00:00.000Z')).toBe('2026-11-30');
+    expect(operationalClosingDay('2026-11-30T05:30:00.000Z')).toBe('2026-11-29');
+    expect(operationalClosingDay('invalid')).toBeNull();
+  });
+
+  it('preserves explicit zero fees and subtracts partial receipts without falling back to a default fee', () => {
+    expect(outstandingReferralFeeCents({ expectedAmountCents: 0 })).toBe(0);
+    expect(outstandingReferralFeeCents({ expectedAmountCents: 250_000, referralFeeBasisPoints: 0 })).toBe(0);
+    expect(outstandingReferralFeeCents({ expectedAmountCents: 250_000, receivedAmountCents: 100_000 })).toBe(150_000);
+    expect(outstandingReferralFeeCents({ expectedAmountCents: 250_000, receivedAmountCents: 300_000 })).toBe(0);
+  });
+
+  it('lists overdue closed/payment-sent/partial-paid deals with remaining balances and durable deal links', async () => {
+    const partial = payment({ status: 'paid', receivedAmountCents: 100_000 });
+    const sent = payment({ status: 'payment_sent', closingDate: new Date('2026-11-29T07:00:00Z') });
+    paymentFind.mockReturnValue(query([
+      partial,
+      sent,
+      payment({ status: 'paid', receivedAmountCents: 250_000 }),
+      payment({ status: 'terminated' }),
+      payment({ status: 'under_contract' }),
+      payment({ closingDate: new Date('2026-11-30T00:00:00Z') }),
+      payment({ referralFeeBasisPoints: 0 }),
+      payment({ usedAssignedAgent: false }),
+      payment({ agentAttribution: 'OUTSIDE_AGENT' }),
+      payment({ closingDate: null })
+    ]));
+
+    const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now });
+    expect(section.rows).toHaveLength(3);
+    expect(section.rows[0]).toEqual({ label: '2 deals with unpaid fees', value: '$4,000 outstanding' });
+    expect(section.rows[1].value).toBe('$1,500 outstanding');
+    expect(section.rows[1].description).toContain('7 days since closing');
+    expect(section.rows[1].links).toEqual([
+      { label: 'View deal', url: `https://referrio.app/referrals/${referralId}#deal-${partial._id}` },
+      { label: 'View referral', url: `https://referrio.app/referrals/${referralId}` }
+    ]);
+    expect(section.rows[2].description).toContain('Payment Sent');
+    expect(section.windowLabel).toContain('Unpaid fees on deals closed before today');
+    expect(referralFind).toHaveBeenCalledWith(expect.objectContaining({ deletedAt: null }));
+  });
+
+  it('excludes no-fee AGIT, agent-created, and Glenn Beck referrals from overdue balances', async () => {
+    const agitAgentId = new Types.ObjectId();
+    const agentReferralId = new Types.ObjectId();
+    const excludedReferralId = new Types.ObjectId();
+    paymentFind.mockReturnValue(query([
+      payment({ agentId: agitAgentId }),
+      payment({ referralId: agentReferralId }),
+      payment({ referralId: excludedReferralId })
+    ]));
+    referralFind.mockReturnValue(query([
+      { _id: referralId, origin: 'admin' },
+      { _id: agentReferralId, origin: 'agent' },
+      { _id: excludedReferralId, origin: 'admin', endorser: ' Glenn Beck ' }
+    ]));
+    agentFind.mockReturnValue(query([
+      { _id: agentId, name: 'Alex Agent', ahaDesignation: 'AHA' },
+      { _id: agitAgentId, name: 'Taylor Agent', ahaDesignation: 'AGIT' }
+    ]));
+    const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now });
+    expect(section.rows).toEqual([]);
+    expect(section.emptyMessage).toBe('No overdue referral fee payments.');
+  });
+
+  it('shows only active upcoming deals in the seven-day calendar window with the actual agent designation', async () => {
+    paymentFind.mockReturnValue(query([
+      payment({ status: 'under_contract', closingDate: '2026-11-30T00:00:00Z' }),
+      payment({ status: 'clear_to_close', closingDate: '2026-12-06T07:00:00Z' }),
+      payment({ status: 'under_contract', closingDate: '2026-12-07T00:00:00Z' }),
+      payment({ status: 'under_contract', closingDate: '2026-11-29T07:00:00Z' }),
+      payment({ status: 'closed', closingDate: '2026-12-01T07:00:00Z' }),
+      payment({ status: 'paid', closingDate: '2026-12-01T07:00:00Z' }),
+      payment({ status: 'terminated', closingDate: '2026-12-01T07:00:00Z' })
+    ]));
+    const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], now });
+    expect(section.rows).toHaveLength(3);
+    expect(section.rows[0].value).toBe('2');
+    expect(section.rows[1].value).toBe('Nov 30, 2026');
+    expect(section.rows[2].value).toBe('Dec 6, 2026');
+    expect(section.rows[1].description).toContain('Alex Agent (AHA OOS)');
+    expect(section.windowLabel).toContain('Next 7 days, including today');
+    expect(section.rows[1].links).toHaveLength(2);
+  });
+
+  it('uses payment agent designation for the network filter, falling back to the referral agent', async () => {
+    const otherAgentId = new Types.ObjectId();
+    paymentFind.mockReturnValue(query([
+      payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', agentId: otherAgentId }),
+      payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', agentId: null })
+    ]));
+    agentFind.mockReturnValue(query([
+      { _id: agentId, name: 'Alex Agent', ahaDesignation: 'AHA_OOS' },
+      { _id: otherAgentId, name: 'Taylor Agent', ahaDesignation: 'AGIT' }
+    ]));
+    const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA_OOS', now });
+    expect(section.rows[0].value).toBe('1');
+    expect(section.rows[1].description).toContain('Alex Agent (AHA OOS)');
+  });
+
+  it('uses Mountain-time today near a UTC date change and includes the DST transition day once', async () => {
+    const beforeMidnightMt = new Date('2026-11-02T05:30:00Z');
+    paymentFind.mockReturnValue(query([
+      payment({ status: 'under_contract', closingDate: '2026-11-01T00:00:00Z' }),
+      payment({ status: 'under_contract', closingDate: '2026-11-02T07:00:00Z' })
+    ]));
+    const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], upcomingClosingDays: 1, now: beforeMidnightMt });
+    expect(section.rows[0].value).toBe('1');
+    expect(section.rows[1].value).toBe('Nov 1, 2026');
+    expect(section.windowLabel).toContain('Next 1 day, including today');
+  });
+});
