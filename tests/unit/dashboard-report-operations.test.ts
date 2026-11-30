@@ -55,7 +55,7 @@ describe('operational dashboard report sections', () => {
 
   it('lists overdue closed/payment-sent/partial-paid deals with remaining balances and durable deal links', async () => {
     const partial = payment({ status: 'paid', receivedAmountCents: 100_000 });
-    const sent = payment({ status: 'payment_sent', closingDate: new Date('2026-11-29T07:00:00Z') });
+    const sent = payment({ status: 'payment_sent' });
     paymentFind.mockReturnValue(query([
       partial,
       sent,
@@ -79,7 +79,7 @@ describe('operational dashboard report sections', () => {
       { label: 'View referral', url: `https://referrio.app/referrals/${referralId}` }
     ]);
     expect(section.rows[2].description).toContain('Payment Sent');
-    expect(section.windowLabel).toContain('Unpaid fees on deals closed before today');
+    expect(section.windowLabel).toContain('Closed at least 7 days ago · $50 or more unpaid');
     expect(referralFind).toHaveBeenCalledWith(expect.objectContaining({ deletedAt: null }));
   });
 
@@ -103,7 +103,34 @@ describe('operational dashboard report sections', () => {
     ]));
     const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now });
     expect(section.rows).toEqual([]);
-    expect(section.emptyMessage).toBe('No overdue referral fee payments.');
+    expect(section.emptyMessage).toBe('No unpaid balances of $50 or more on deals closed at least 7 days ago.');
+  });
+
+  it('includes exactly seven calendar days and $50 remaining while excluding either threshold below the minimum', async () => {
+    const atBothThresholds = payment({ expectedAmountCents: 15_000, receivedAmountCents: 10_000 });
+    const onlySixDays = payment({ closingDate: '2026-11-24T00:00:00Z', expectedAmountCents: 5_000 });
+    const belowBalance = payment({ expectedAmountCents: 15_000, receivedAmountCents: 10_001 });
+    paymentFind.mockReturnValue(query([atBothThresholds, onlySixDays, belowBalance]));
+
+    const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now });
+    expect(section.rows).toHaveLength(2);
+    expect(section.rows[0]).toEqual({ label: '1 deal with unpaid fees', value: '$50 outstanding' });
+    expect(section.rows[1].value).toBe('$50 outstanding');
+    expect(section.rows[1].description).toContain('7 days since closing');
+    expect(section.rows[1].links?.[0].url).toContain(`#deal-${atBothThresholds._id}`);
+  });
+
+  it('counts the overdue age by Mountain calendar days across the spring DST change', async () => {
+    // Seven calendar days have elapsed even though only 167 hours have passed.
+    const afterSpringChange = new Date('2026-03-09T06:00:00Z');
+    paymentFind.mockReturnValue(query([
+      payment({ closingDate: '2026-03-02T07:00:00Z', expectedAmountCents: 5_000 }),
+      payment({ closingDate: '2026-03-03T07:00:00Z', expectedAmountCents: 5_000 })
+    ]));
+    const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now: afterSpringChange });
+    expect(section.rows).toHaveLength(2);
+    expect(section.rows[1].description).toContain('7 days since closing');
+    expect(section.rows[1].description).toContain('Closed Mar 2, 2026');
   });
 
   it('shows only active upcoming deals in the seven-day calendar window with the actual agent designation', async () => {

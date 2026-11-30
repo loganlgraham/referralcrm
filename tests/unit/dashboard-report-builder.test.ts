@@ -71,6 +71,7 @@ describe('buildDashboardReport', () => {
           dealsClosedInTimeframe: 4,
           dealsUnderContract: 6,
           closeRate: 7.5,
+          cohortClosedDeals: 4,
           activePipeline: 41,
           expectedRevenueCents: 4_620_800,
           realizedRevenueCents: 1_200_000,
@@ -409,9 +410,9 @@ describe('buildDashboardReport', () => {
       expect(report.sections[2].windowLabel).toBe('Last week · Nov 23, 2026 – Nov 29, 2026');
       const fetchMock = global.fetch as unknown as jest.Mock;
       const urls = fetchMock.mock.calls.map(([url]) => new URL(String(url)));
-      expect(urls).toHaveLength(2);
+      expect(urls).toHaveLength(5);
       expect(urls.every((url) => url.searchParams.get('timeframe') === 'custom')).toBe(true);
-      expect(urls.map((url) => url.searchParams.get('start'))).toEqual([
+      expect(urls.filter((url) => url.searchParams.get('network') === 'ALL').map((url) => url.searchParams.get('start'))).toEqual([
         '2026-07-01T06:00:00.000Z', '2026-01-01T07:00:00.000Z'
       ]);
       expect(paymentFindMock).toHaveBeenCalledWith(expect.objectContaining({
@@ -425,14 +426,16 @@ describe('buildDashboardReport', () => {
     } finally { jest.useRealTimers(); }
   });
 
-  it('shares one dashboard request for sections with the same effective dates', async () => {
+  it('shares one dashboard request per channel for sections with the same effective dates', async () => {
     mockDashboardResponse();
     await buildDashboardReport({
       reportName: 'Same window', reportTimeframe: 'Year to date', metrics: ['closeRate', 'revenue', 'geography'],
       metricSettings: { closeRate: { timeframe: 'Year to date' } },
       origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
     });
-    expect(global.fetch).toHaveBeenCalledTimes(1);
+    expect(global.fetch).toHaveBeenCalledTimes(4);
+    const fetchMock = global.fetch as unknown as jest.Mock;
+    expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('network')).sort()).toEqual(['AGIT', 'AHA', 'AHA_OOS', 'ALL']);
   });
 
   it('groups transferred referrals by their intake channel and respects the selected channel filter', async () => {
@@ -472,7 +475,7 @@ describe('buildDashboardReport', () => {
     expect(rows['Referrals entering contract']).toBe('1');
     expect(rows['AHA OOS']).toBe('1');
     expect(rows.AGIT).toBe('0');
-    expect(rows['Using the assigned agent']).toBe('1');
+    expect(rows['Missing information']).toBe('1');
   });
 
   it('preserves deal links and agent designation in HTML, text, and CSV while escaping content', async () => {
@@ -509,6 +512,124 @@ describe('buildDashboardReport', () => {
       expect(report.html).toContain(`Network: ${label}`);
       expect(report.text).toContain(`Network: ${label}`);
       expect(report.csv).toContain(`"Network","${label}"`);
+    }
+  });
+
+
+  it('reports canonical received-period close rates by channel with exact counts and no empty-cohort percentage', async () => {
+    const summaries = {
+      ALL: { closeRate: 7.5, totalReferrals: 40, cohortClosedDeals: 3 },
+      AHA_OOS: { closeRate: 20, totalReferrals: 10, cohortClosedDeals: 2 },
+      AHA: { closeRate: 5, totalReferrals: 20, cohortClosedDeals: 1 },
+      AGIT: { closeRate: 0, totalReferrals: 0, cohortClosedDeals: 0 }
+    };
+    global.fetch = jest.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({ main: { summary: summaries[new URL(url).searchParams.get('network') as keyof typeof summaries] } })
+    })) as unknown as typeof fetch;
+    const report = await buildDashboardReport({
+      reportName: 'Channel performance', reportTimeframe: 'Last quarter', metrics: ['closeRate'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    const rows = report.sections[0].rows;
+    expect(rows.map((row) => [row.label, row.value])).toEqual([
+      ['Close rate', '7.5%'], ['AHA OOS', '20.0%'], ['AHA', '5.0%'], ['AGIT', '—'], ['Referrals received', '40']
+    ]);
+    expect(rows.find((row) => row.label === 'AHA OOS')?.description).toBe('2 closed deals / 10 referrals');
+    expect(rows.find((row) => row.label === 'AHA')?.description).toBe('1 closed deal / 20 referrals');
+    expect(rows.find((row) => row.label === 'AGIT')?.description).toBe('No referrals received in this period.');
+  });
+
+  it('does not fetch or display other channels when the report is scoped to one channel', async () => {
+    mockDashboardResponse();
+    const report = await buildDashboardReport({
+      reportName: 'AHA performance', reportTimeframe: 'Year to date', metrics: ['closeRate', 'revenue'], network: 'AHA',
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+    const fetchMock = global.fetch as unknown as jest.Mock;
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('network')).toBe('AHA');
+    expect(report.sections[0].rows.map((row) => row.label)).toEqual(['Close rate', 'AHA', 'Referrals received']);
+    expect(report.html).not.toContain('AHA OOS');
+    expect(report.text).not.toContain('AGIT');
+  });
+
+  it('classifies one latest buy-side contract per referral without combining choices from different deals', async () => {
+    const ids = Array.from({ length: 7 }, () => new Types.ObjectId());
+    const agentId = new Types.ObjectId();
+    const oldDate = new Date('2026-11-24T12:00:00Z');
+    const newDate = new Date('2026-11-26T12:00:00Z');
+    const payments = [
+      { _id: new Types.ObjectId(), referralId: ids[0], underContractDate: oldDate, usedAssignedAgent: true, usedAfc: false, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[0], underContractDate: newDate, usedAssignedAgent: false, usedAfc: true, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[1], underContractDate: newDate, usedAssignedAgent: true, usedAfc: true, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[2], underContractDate: newDate, usedAssignedAgent: false, usedAfc: false, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[3], underContractDate: newDate, usedAssignedAgent: true, usedAfc: null, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[4], underContractDate: newDate, usedAssignedAgent: true, usedAfc: false, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[5], underContractDate: newDate, usedAfc: true, side: 'buy' },
+      { _id: new Types.ObjectId(), referralId: ids[6], underContractDate: newDate, usedAssignedAgent: true, usedAfc: true, side: 'sell' },
+      { _id: new Types.ObjectId(), referralId: new Types.ObjectId(), underContractDate: newDate, usedAssignedAgent: true, usedAfc: true, side: 'buy' }
+    ];
+    paymentFindMock.mockReturnValue(buildLeanQuery(payments));
+    referralFindMock.mockReturnValue(buildLeanQuery(ids.map((_id) => ({ _id, assignedAgent: agentId, origin: 'admin' }))));
+    agentFindMock.mockReturnValue(buildLeanQuery([{ _id: agentId, ahaDesignation: 'AHA' }]));
+    const report = await buildDashboardReport({
+      reportName: 'New contracts', reportTimeframe: 'Last week', metrics: ['contracts'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
+    expect(rows['Referrals entering contract']).toBe('6');
+    expect(rows.AHA).toBe('6');
+    expect(rows['Agent only']).toBe('1');
+    expect(rows['AFC only']).toBe('1');
+    expect(rows['Both agent and AFC']).toBe('1');
+    expect(rows.Neither).toBe('1');
+    expect(rows['Missing information']).toBe('2');
+    expect(['Agent only', 'AFC only', 'Both agent and AFC', 'Neither', 'Missing information'].reduce((sum, label) => sum + Number(rows[label]), 0)).toBe(6);
+    expect(report.text).toContain('most recent non-terminated contract');
+  });
+
+  it('resolves same-date contract ties by creation date then id regardless of query order', async () => {
+    const referralId = new Types.ObjectId();
+    const agentId = new Types.ObjectId();
+    const common = { referralId, agentId, side: 'buy', underContractDate: new Date('2026-11-26'), createdAt: new Date('2026-11-26T12:00:00Z') };
+    const payments = [
+      { ...common, _id: new Types.ObjectId('000000000000000000000001'), usedAssignedAgent: true, usedAfc: false },
+      { ...common, _id: new Types.ObjectId('000000000000000000000002'), usedAssignedAgent: false, usedAfc: true },
+      { ...common, _id: new Types.ObjectId('000000000000000000000003'), createdAt: new Date('2026-11-26T11:00:00Z'), usedAssignedAgent: true, usedAfc: true }
+    ];
+    referralFindMock.mockReturnValue(buildLeanQuery([{ _id: referralId, assignedAgent: agentId }]));
+    agentFindMock.mockReturnValue(buildLeanQuery([{ _id: agentId, ahaDesignation: 'AHA' }]));
+    for (const ordering of [payments, [...payments].reverse()]) {
+      paymentFindMock.mockReturnValue(buildLeanQuery(ordering));
+      const report = await buildDashboardReport({
+        reportName: 'Contracts', reportTimeframe: 'Last week', metrics: ['contracts'],
+        origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+      });
+      const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
+      expect(rows['Referrals entering contract']).toBe('1');
+      expect(rows['AFC only']).toBe('1');
+      expect(rows['Both agent and AFC']).toBe('0');
+    }
+  });
+
+  it('preserves arbitrary section order across grouped windows, operational data, email, and CSV', async () => {
+    mockDashboardResponse();
+    operationalSectionsMock.mockResolvedValue([
+      { id: 'overduePayments', title: 'Overdue referral fee payments', windowLabel: 'As of today', rows: [] },
+      { id: 'upcomingClosings', title: 'Upcoming closings', windowLabel: 'Next 7 days', rows: [] }
+    ]);
+    const metrics = ['upcomingClosings', 'contracts', 'closeRate', 'overduePayments', 'revenue'] as const;
+    const report = await buildDashboardReport({
+      reportName: 'Custom order', reportTimeframe: 'Year to date', metrics: [...metrics],
+      metricSettings: { contracts: { timeframe: 'Last week' } },
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections.map((section) => section.id)).toEqual(metrics);
+    for (const output of [report.html, report.text, report.csv]) {
+      const indices = report.sections.map((section) => output.indexOf(section.title));
+      expect(indices.every((index) => index >= 0)).toBe(true);
+      expect(indices).toEqual([...indices].sort((a, b) => a - b));
     }
   });
 

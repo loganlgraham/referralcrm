@@ -78,6 +78,21 @@ describe('report routes and schedule persistence', () => {
     expect(result.schedules[0].upcomingClosingDays).toBe(7);
   });
 
+  it('preserves a reordered section list through previews, CSV, email, and saved schedules', async () => {
+    const metrics = ['upcomingClosings', 'contracts', 'closeRate'];
+    const reordered = { ...options, metrics };
+    await previewReport(request(reordered));
+    await downloadReport(request(reordered));
+    await sendReport(request({ ...reordered, recipients: ['ops@example.com'] }));
+    for (const [input] of jest.mocked(buildDashboardReport).mock.calls) {
+      expect(input.metrics).toEqual(metrics);
+    }
+    await createSchedule(request({ ...reordered, recipients: ['ops@example.com'], cadence: 'weekly' }));
+    expect(ScheduledReport.create).toHaveBeenCalledWith(expect.objectContaining({ metrics }));
+    await updateSchedule(request({ metrics }, 'PATCH'), { params: { id } });
+    expect(ScheduledReport.findByIdAndUpdate).toHaveBeenCalledWith(id, expect.objectContaining({ metrics }), expect.anything());
+  });
+
   it('edits section dates and preserves them when pausing a schedule', async () => {
     const updatedSettings = { closeRate: { timeframe: 'Last quarter' }, contracts: { timeframe: 'Last week' } };
     expect((await updateSchedule(request({ metricSettings: updatedSettings }, 'PATCH'), { params: { id } })).status).toBe(200);
@@ -141,12 +156,13 @@ describe('report routes and schedule persistence', () => {
     const previous = process.env.CRON_SECRET;
     process.env.CRON_SECRET = 'report-test-secret';
     try {
-      jest.mocked(ScheduledReport.find).mockResolvedValue([schedule] as never);
+      const reorderedMetrics = ['upcomingClosings', 'contracts', 'closeRate'];
+      jest.mocked(ScheduledReport.find).mockResolvedValue([{ ...schedule, metrics: reorderedMetrics }] as never);
       const response = await runSchedules(new NextRequest('https://referrio.app/api/cron/scheduled-reports', {
         headers: { authorization: 'Bearer report-test-secret' }
       }));
       expect(response.status).toBe(200);
-      expect(buildDashboardReport).toHaveBeenCalledWith(expect.objectContaining({ metricSettings: options.metricSettings, upcomingClosingDays: 7 }));
+      expect(buildDashboardReport).toHaveBeenCalledWith(expect.objectContaining({ metricSettings: options.metricSettings, upcomingClosingDays: 7, metrics: reorderedMetrics }));
       expect(sendTransactionalEmail).toHaveBeenCalledTimes(1);
     } finally {
       if (previous === undefined) delete process.env.CRON_SECRET;

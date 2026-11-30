@@ -1,11 +1,12 @@
 'use client';
 
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { CalendarDays, Download, Eye, Mail, Plus, X } from 'lucide-react';
+import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import { CalendarDays, Download, Eye, GripVertical, Mail, Plus, X } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { FieldGroup, FieldLabel, selectFieldClasses } from '@/components/ui/field-group';
 import { Input, Textarea } from '@/components/ui/input';
+import { useReportSectionOrder } from '@/components/forms/use-report-section-order';
 import {
   DASHBOARD_REPORT_METRICS,
   DASHBOARD_REPORT_TIMEFRAMES,
@@ -53,10 +54,10 @@ type ScheduledReportSummary = {
 };
 
 const METRIC_DESCRIPTIONS: Record<DashboardReportMetricId, string> = {
-  closeRate: 'The share of referrals received during your selected dates that have since closed.',
+  closeRate: 'Closed deals using the assigned agent compared with referrals received, by AHA OOS, AHA, and AGIT.',
   preApprovals: 'Transfers by mortgage consultant and referral channel: AHA, AHA OOS, AGIT.',
-  contracts: 'New contracts with an AHA, AHA OOS, and AGIT breakdown.',
-  overduePayments: 'Outstanding referral fees, days since closing, and a link to each deal.',
+  contracts: 'Latest buyer contracts by channel and whether they used the assigned agent only, AFC only, or both. Unknown choices are listed separately.',
+  overduePayments: 'Deals closed at least 7 days ago with $50 or more unpaid, days since closing, and deal links.',
   upcomingClosings: 'Expected closings with agent designation and links to the deal and referral.',
   summary: 'Referral totals, close rate, contracts, and revenue in one overview.',
   revenue: 'Revenue over time for the period you choose.',
@@ -155,6 +156,11 @@ export function DashboardReportBuilder() {
   const [busyAction, setBusyAction] = useState<'preview' | 'csv' | 'send' | 'schedule' | null>(null);
   const [preview, setPreview] = useState<{ html: string; windowLabel: string; fingerprint: string } | null>(null);
   const builderRef = useRef<HTMLDivElement>(null);
+  const reorderHintId = useId();
+  const setSectionOrder = useCallback((metrics: DashboardReportMetricId[]) => {
+    setConfig((current) => ({ ...current, metrics }));
+  }, []);
+  const { rowRefs, drag, announcement, startDrag, moveWithKeyboard } = useReportSectionOrder(config.metrics, setSectionOrder);
 
   const recipients = parseRecipients(config.recipients);
   const invalidRecipients = recipients.filter((email) => !EMAIL_REGEX.test(email));
@@ -439,13 +445,21 @@ export function DashboardReportBuilder() {
             <h4 className="text-sm font-semibold text-foreground">Report sections</h4>
             <span className="text-xs text-foreground-subtle">{config.metrics.length} included</span>
           </div>
-          <div className="divide-y divide-border">
-            {config.metrics.map((metric) => {
+          <div role="list" aria-label="Report sections in email order" className="divide-y divide-border">
+            {config.metrics.map((metric, metricIndex) => {
               const name = METRIC_NAMES.get(metric) ?? metric;
               const settings = config.metricSettings[metric];
               return (
-                <div key={metric} className="relative grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(190px,240px)_32px] sm:items-start">
-                  <div className="min-w-0 pr-7 sm:pr-0">
+                <div
+                  key={metric}
+                  role="listitem"
+                  aria-label={name}
+                  ref={(element) => { if (element) rowRefs.current.set(metric, element); else rowRefs.current.delete(metric); }}
+                  className={`relative grid gap-3 p-4 sm:grid-cols-[minmax(0,1fr)_minmax(190px,240px)_72px] sm:items-start ${drag?.section === metric ? 'bg-surface-muted opacity-50' : ''}`}
+                >
+                  {drag?.before === metric ? <span aria-hidden className="absolute inset-x-3 top-0 z-10 h-0.5 rounded-full bg-primary" /> : null}
+                  {drag && drag.before === null && metricIndex === config.metrics.length - 1 ? <span aria-hidden className="absolute inset-x-3 bottom-0 z-10 h-0.5 rounded-full bg-primary" /> : null}
+                  <div className="min-w-0 pr-20 sm:pr-0">
                     <h5 className="text-sm font-medium text-foreground">{name}</h5>
                     <p className="mt-1 text-xs leading-5 text-foreground-subtle">{METRIC_DESCRIPTIONS[metric]}</p>
                   </div>
@@ -471,7 +485,20 @@ export function DashboardReportBuilder() {
                       </>
                     )}
                   </div>
-                  <Button variant="ghost" size="icon" className="absolute right-3 top-3 h-8 w-8 sm:static sm:justify-self-end" aria-label={`Remove ${name}`} onClick={() => updateConfig({ metrics: config.metrics.filter((item) => item !== metric) })}><X className="h-4 w-4" aria-hidden /></Button>
+                  <div className="absolute right-3 top-3 flex items-center gap-1 sm:static sm:justify-self-end">
+                    <Button
+                      variant="ghost"
+                      size="icon"
+                      className={`h-8 w-8 touch-none text-foreground-subtle ${drag ? 'cursor-grabbing' : 'cursor-grab'}`}
+                      aria-label={`Move ${name}`}
+                      aria-describedby={reorderHintId}
+                      title="Drag to reorder, or use the arrow keys"
+                      disabled={config.metrics.length < 2}
+                      onPointerDown={(event) => startDrag(event, metric)}
+                      onKeyDown={(event) => moveWithKeyboard(event, metric)}
+                    ><GripVertical className="h-4 w-4" aria-hidden /></Button>
+                    <Button variant="ghost" size="icon" className="h-8 w-8" aria-label={`Remove ${name}`} onClick={() => updateConfig({ metrics: config.metrics.filter((item) => item !== metric) })}><X className="h-4 w-4" aria-hidden /></Button>
+                  </div>
                 </div>
               );
             })}
@@ -488,7 +515,14 @@ export function DashboardReportBuilder() {
             </div>
           ) : null}
         </div>
-        <p className="mt-2 text-xs text-foreground-subtle">Each section shows its own dates in the email and CSV. Relative ranges update automatically with every scheduled delivery.</p>
+        <p id={reorderHintId} className="mt-2 text-xs text-foreground-subtle">Drag the dots to change section order, or focus them and use ↑ / ↓. Home and End move a section to the beginning or end.</p>
+        <p className="mt-1 text-xs text-foreground-subtle">Your email and CSV follow this order. Each section shows its own dates, and relative ranges update with every scheduled delivery.</p>
+        <p aria-live="polite" aria-atomic="true" className="sr-only">{announcement}</p>
+        {drag ? (
+          <div aria-hidden className="pointer-events-none fixed z-50 flex max-w-[calc(100vw-32px)] items-center gap-2 rounded-lg border border-border bg-surface-raised px-3 py-2 text-sm font-medium text-foreground shadow-lg" style={{ left: Math.max(16, Math.min(drag.clientX - 180, window.innerWidth - 300)), top: Math.max(8, drag.clientY - 44) }}>
+            <GripVertical className="h-4 w-4 shrink-0" />{METRIC_NAMES.get(drag.section)}
+          </div>
+        ) : null}
 
         <div className="mt-6 grid gap-5 lg:grid-cols-2">
           <label className="block space-y-1.5">
