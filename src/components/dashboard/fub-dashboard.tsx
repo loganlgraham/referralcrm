@@ -1,7 +1,6 @@
 'use client';
 
 import { useState } from 'react';
-import { ChevronDown } from 'lucide-react';
 import useSWR from 'swr';
 import { fetcher } from '@/utils/fetcher';
 import { Modal } from '@/components/ui/modal';
@@ -73,7 +72,6 @@ export function FubDashboard({ userId, configured = true }: { userId: string; co
               <option value={30}>Last 30 days</option>
               <option value={90}>Last 90 days</option>
             </select>
-            <ChevronDown aria-hidden="true" className="pointer-events-none absolute right-3 top-1/2 h-4 w-4 -translate-y-1/2 text-foreground" />
           </span>
         </label>
       </div>

@@ -2,6 +2,26 @@
 @tailwind components;
 @tailwind utilities;
 
+/* Keep dropdown indicators consistent across browsers and field-specific padding. */
+select:not([multiple]):not([size]),
+select:not([multiple])[size='1'] {
+  appearance: none;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='8' height='4' viewBox='0 0 8 4'%3E%3Cpath fill='hsl(224,15%25,59%25)' d='M0 0h8L4 4z'/%3E%3C/svg%3E");
+  background-position: right 0.75rem center;
+  background-repeat: no-repeat;
+  background-size: 8px 4px;
+  padding-right: 2rem;
+}
+
+/* Let the system supply a visible indicator in high-contrast mode. */
+@media (forced-colors: active) {
+  select:not([multiple]):not([size]),
+  select:not([multiple])[size='1'] {
+    appearance: auto;
+    background-image: none;
+  }
+}
+
 @layer base {
   :root {
     --font-sans: 'Manrope', sans-serif;
