@@ -282,8 +282,17 @@ async function ensureMongoConnection(): Promise<typeof mongoose> {
 
       // Allow the driver's existing client to recover a transient disconnect first.
       // Concurrent callers share this one probe rather than flooding the pool.
+      const existingClient = existing.connection.getClient();
       const pingOk = await pingWithTimeout(existing.connection);
-      if (pingOk && cache.conn === existing && isConnectionHealthy()) {
+      // Mongoose reports "disconnected" after two missed monitor heartbeats,
+      // including immediately after a suspended instance resumes. A successful
+      // primary ping is fresher evidence; it does not update that heartbeat clock.
+      // Still reject a client replaced or explicitly closed during the probe.
+      if (
+        pingOk && cache.conn === existing &&
+        existing.connection.getClient() === existingClient &&
+        existing.connection.readyState !== mongoose.ConnectionStates.disconnecting
+      ) {
         cache.lastSuccessfulOpAt = Date.now();
         await registerModels();
         return existing;
