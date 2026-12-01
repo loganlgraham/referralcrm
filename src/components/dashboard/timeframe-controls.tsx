@@ -16,6 +16,7 @@ import {
   subWeeks,
   subYears
 } from 'date-fns';
+import { formatInTimeZone, utcToZonedTime } from 'date-fns-tz';
 import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react';
 import {
   MouseEvent as ReactMouseEvent,
@@ -28,6 +29,7 @@ import {
 
 import { cn } from '@/lib/cn';
 import { buttonClasses } from '@/components/ui/button';
+import { DASHBOARD_TIME_ZONE } from '@/utils/dashboard-timezone';
 
 type SelectionPhase = 'start' | 'end';
 
@@ -103,7 +105,7 @@ export function formatDateInput(date: Date): string {
 }
 
 export function getPresetRange(preset: TimeframePreset): DateRange {
-  const now = new Date();
+  const now = utcToZonedTime(new Date(), DASHBOARD_TIME_ZONE);
   const end = formatDateInput(now);
 
   switch (preset) {
@@ -167,6 +169,31 @@ export function getPresetRange(preset: TimeframePreset): DateRange {
   }
 }
 
+/** Show the dates actually measured by the API, including refreshed presets. */
+export function getDashboardDisplayRange(
+  selectedTimeframe: TimeframeKey,
+  customRange: DateRange,
+  responseTimeframe?: { key: TimeframeKey; start: string | null; end: string | null }
+): DateRange {
+  const fallback = selectedTimeframe === 'custom' ? customRange : getPresetRange(selectedTimeframe);
+  if (responseTimeframe?.key !== selectedTimeframe || !responseTimeframe.start || !responseTimeframe.end) {
+    return fallback;
+  }
+  const start = new Date(responseTimeframe.start);
+  const end = new Date(responseTimeframe.end);
+  if (Number.isNaN(start.getTime()) || Number.isNaN(end.getTime())) return fallback;
+  const responseRange = {
+    start: formatInTimeZone(start, DASHBOARD_TIME_ZONE, 'yyyy-MM-dd'),
+    end: formatInTimeZone(end, DASHBOARD_TIME_ZONE, 'yyyy-MM-dd')
+  };
+  // A previous custom request must not replace newly selected dates while loading.
+  if (selectedTimeframe === 'custom' &&
+      (responseRange.start !== customRange.start || responseRange.end !== customRange.end)) {
+    return fallback;
+  }
+  return responseRange;
+}
+
 export function isDateRangeValid(range: DateRange): boolean {
   return Boolean(range.start && range.end && range.start <= range.end);
 }
@@ -215,7 +242,7 @@ export function TimeframeDropdown({
 }: TimeframeDropdownProps) {
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [isOpen, setIsOpen] = useState(false);
-  const [visibleMonth, setVisibleMonth] = useState<Date>(() => startOfMonth(new Date()));
+  const [visibleMonth, setVisibleMonth] = useState<Date>(() => startOfMonth(utcToZonedTime(new Date(), DASHBOARD_TIME_ZONE)));
   const [selectionPhase, setSelectionPhase] = useState<SelectionPhase>('start');
   const [rangeDraft, setRangeDraft] = useState<RangeDraft>({ start: null, end: null });
 
@@ -230,7 +257,7 @@ export function TimeframeDropdown({
       return;
     }
 
-    const defaultMonth = customRange.start ? parseISO(customRange.start) : new Date();
+    const defaultMonth = customRange.start ? parseISO(customRange.start) : utcToZonedTime(new Date(), DASHBOARD_TIME_ZONE);
     setVisibleMonth(startOfMonth(defaultMonth));
     setSelectionPhase('start');
     setRangeDraft({ start: null, end: null });
@@ -311,7 +338,7 @@ export function TimeframeDropdown({
     return result;
   }, [calendarStart, calendarEnd]);
 
-  const todayKey = formatDateInput(new Date());
+  const todayKey = getPresetRange('day').end;
   const selectionPrompt =
     selectionPhase === 'end'
       ? rangeDraft.start

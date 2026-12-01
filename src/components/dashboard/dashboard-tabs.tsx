@@ -37,8 +37,8 @@ import { DEAL_STATUS_LABELS, type DealStatus } from '@/constants/deals';
 import {
   TimeframeDropdown,
   TIMEFRAME_PRESETS,
-  formatDateInput,
   formatDisplayRange,
+  getDashboardDisplayRange,
   getPresetRange,
   isDateRangeValid,
   type DateRange,
@@ -3825,7 +3825,7 @@ export function DashboardTabs() {
     void mutate();
   };
 
-  const maxSelectableDate = formatDateInput(new Date());
+  const maxSelectableDate = getPresetRange('day').end;
   const showSkeleton = activeTab !== 'fub' && !error && isRangeReady && (isLoading || !data);
 
   const handlePresetSelect = (preset: TimeframePreset) => {
@@ -3849,7 +3849,8 @@ export function DashboardTabs() {
 
   // The button already names the preset, so the header spells out the actual
   // dates instead. "All time" starts at the epoch, which reads as a bug.
-  const headerRangeLabel = timeframe === 'all' ? 'All time' : formatDisplayRange(customRange);
+  const displayRange = getDashboardDisplayRange(timeframe, customRange, data?.timeframe);
+  const headerRangeLabel = timeframe === 'all' ? 'All time' : formatDisplayRange(displayRange);
 
 
   return (
