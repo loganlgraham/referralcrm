@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Types } from 'mongoose';
+import { formatInTimeZone, utcToZonedTime, zonedTimeToUtc } from 'date-fns-tz';
 import {
   addDays,
   addHours,
@@ -73,6 +74,7 @@ import {
   type NetworkDesignation
 } from '@/lib/server/referral-designation';
 import {
+  DASHBOARD_TIME_ZONE,
   buildTimeframeBuckets,
   getPreviousPeriodRange,
   getReferralTimeframeAnchor,
@@ -1453,10 +1455,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     return isWithinTimeframe(referral.statusLastUpdated ?? referral.updatedAt ?? referral.createdAt);
   });
   const now = new Date();
-  const startOfCurrentMonth = startOfMonth(new Date());
-  const endOfCurrentMonth = endOfMonth(new Date());
-  const startOfNextMonth = startOfMonth(addMonths(new Date(), 1));
-  const endOfNextMonth = endOfMonth(addMonths(new Date(), 1));
+  const mountainNow = utcToZonedTime(now, DASHBOARD_TIME_ZONE);
+  const startOfCurrentMonth = zonedTimeToUtc(startOfMonth(mountainNow), DASHBOARD_TIME_ZONE);
+  const endOfCurrentMonth = zonedTimeToUtc(endOfMonth(mountainNow), DASHBOARD_TIME_ZONE);
+  const startOfNextMonth = zonedTimeToUtc(startOfMonth(addMonths(mountainNow, 1)), DASHBOARD_TIME_ZONE);
+  const endOfNextMonth = zonedTimeToUtc(endOfMonth(addMonths(mountainNow, 1)), DASHBOARD_TIME_ZONE);
   const dealStatuses = [
     'under_contract',
     'past_inspection',
@@ -1753,10 +1756,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const monthCandidates: Date[] = [];
   referralsByNetwork.forEach((referral) => {
     const cohortAnchor = getReferralTimeframeAnchor(referral);
-    if (cohortAnchor) monthCandidates.push(cohortAnchor);
+    if (cohortAnchor) monthCandidates.push(utcToZonedTime(cohortAnchor, DASHBOARD_TIME_ZONE));
   });
   paymentsByNetwork.forEach((payment) => {
-    if (payment.metricDate) monthCandidates.push(payment.metricDate);
+    if (payment.metricDate) monthCandidates.push(utcToZonedTime(payment.metricDate, DASHBOARD_TIME_ZONE));
   });
 
   const preApprovalMetrics = await PreApprovalMetric.find()
@@ -1769,11 +1772,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     ? startOfMonth(
         monthCandidates.reduce((earliest, date) => (date < earliest ? date : earliest), monthCandidates[0])
       )
-    : startOfMonth(subMonths(new Date(), 11));
+    : startOfMonth(subMonths(mountainNow, 11));
 
   const monthBuckets: { key: string; label: string; year: number; month: number }[] = [];
   let cursor = earliestMonth;
-  const finalMonth = startOfMonth(new Date());
+  const finalMonth = startOfMonth(mountainNow);
 
   while (cursor <= finalMonth) {
     monthBuckets.push({
@@ -1793,7 +1796,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   referralsByNetwork.forEach((referral) => {
     const cohortAnchor = getReferralTimeframeAnchor(referral);
     if (!cohortAnchor) return;
-    const key = `${cohortAnchor.getFullYear()}-${String(cohortAnchor.getMonth() + 1).padStart(2, '0')}`;
+    const key = formatInTimeZone(cohortAnchor, DASHBOARD_TIME_ZONE, 'yyyy-MM');
     const current =
       referralMonthlyMap.get(key) ?? { total: 0, transfers: 0, ahaReferrals: 0, ahaOosReferrals: 0 };
     current.total += 1;
@@ -1824,7 +1827,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const receivedCents = payment.receivedAmountCents ?? 0;
 
     if (closingDate) {
-      const closeKey = `${closingDate.getFullYear()}-${String(closingDate.getMonth() + 1).padStart(2, '0')}`;
+      const closeKey = formatInTimeZone(closingDate, DASHBOARD_TIME_ZONE, 'yyyy-MM');
       const current = dealsByClosingDate.get(closeKey) ?? { dealsClosed: 0, revenueGeneratedCents: 0 };
       current.dealsClosed += 1;
       current.revenueGeneratedCents += expectedCents;
@@ -1836,7 +1839,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const receivedDate = resolvePaymentReceivedDate(payment);
     if (!receivedDate) return;
     const receivedCents = payment.receivedAmountCents ?? 0;
-    const receivedKey = `${receivedDate.getFullYear()}-${String(receivedDate.getMonth() + 1).padStart(2, '0')}`;
+    const receivedKey = formatInTimeZone(receivedDate, DASHBOARD_TIME_ZONE, 'yyyy-MM');
     revenueReceivedByMonth.set(receivedKey, (revenueReceivedByMonth.get(receivedKey) ?? 0) + receivedCents);
   });
 
@@ -1849,7 +1852,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const cohortAnchor = getReferralTimeframeAnchor(payment.referral);
     if (!cohortAnchor) return;
 
-    const key = `${cohortAnchor.getFullYear()}-${String(cohortAnchor.getMonth() + 1).padStart(2, '0')}`;
+    const key = formatInTimeZone(cohortAnchor, DASHBOARD_TIME_ZONE, 'yyyy-MM');
     const referralIds = referralIdsByMonth.get(key);
     if (!referralIds?.has(payment.referral._id.toString())) return;
 

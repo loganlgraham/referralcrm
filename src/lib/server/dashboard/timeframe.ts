@@ -17,6 +17,10 @@ import {
   subWeeks,
   subYears
 } from 'date-fns';
+import { utcToZonedTime, zonedTimeToUtc } from 'date-fns-tz';
+import { DASHBOARD_TIME_ZONE } from '@/utils/dashboard-timezone';
+
+export { DASHBOARD_TIME_ZONE } from '@/utils/dashboard-timezone';
 
 export type TimeframeKey =
   | 'day'
@@ -60,13 +64,21 @@ export const TIMEFRAME_LABELS: Record<TimeframeKey, string> = {
   custom: 'Custom range'
 };
 
-function parseDateOnly(value: string | null): Date | null {
+// Calendar arithmetic uses Mountain wall time; public dates remain UTC instants.
+function toDashboardTime(date: Date): Date {
+  return utcToZonedTime(date, DASHBOARD_TIME_ZONE);
+}
+
+function fromDashboardTime(date: Date): Date {
+  return zonedTimeToUtc(date, DASHBOARD_TIME_ZONE);
+}
+
+function parseCustomBoundary(value: string | null, end: boolean): Date | null {
   if (!value) return null;
-  const parsed = new Date(value);
-  if (Number.isNaN(parsed.getTime())) {
-    return null;
-  }
-  return parsed;
+  const parsed = /^\d{4}-\d{2}-\d{2}$/.test(value)
+    ? zonedTimeToUtc(`${value}T${end ? '23:59:59.999' : '00:00:00.000'}`, DASHBOARD_TIME_ZONE)
+    : new Date(value);
+  return Number.isNaN(parsed.getTime()) ? null : parsed;
 }
 
 export function parseTimeframe(
@@ -74,7 +86,7 @@ export function parseTimeframe(
   startParam: string | null,
   endParam: string | null
 ): TimeframeInfo {
-  const now = new Date();
+  const now = toDashboardTime(new Date());
   const normalizedKey: TimeframeKey =
     value === 'day' ||
     value === 'week' ||
@@ -91,33 +103,26 @@ export function parseTimeframe(
       : 'month';
 
   if (normalizedKey === 'custom') {
-    const startDate = parseDateOnly(startParam);
-    const endDate = parseDateOnly(endParam);
-
-    // Reports supply exact Mountain-time boundaries as ISO timestamps. Preserve
-    // those instants; expanding them in the server timezone changes the cohort.
-    // Date-only dashboard inputs retain their existing whole-day behavior.
-    let start = startDate ? (startParam?.includes('T') ? startDate : startOfDay(startDate)) : null;
-    let end = endDate ? (endParam?.includes('T') ? endDate : endOfDay(endDate)) : null;
+    // Reports supply exact ISO instants. Date-only dashboard input represents
+    // full Mountain calendar days, including 23- and 25-hour DST days.
+    let start = parseCustomBoundary(startParam, false);
+    let end = parseCustomBoundary(endParam, true);
 
     if (start && end && start > end) {
-      const temp = start;
-      start = end;
-      end = temp;
+      start = parseCustomBoundary(endParam, false);
+      end = parseCustomBoundary(startParam, true);
     }
 
-    const fallbackStart = start ?? startOfMonth(now);
-    const fallbackEnd = end ?? endOfDay(now);
     const label =
       start && end
-        ? `Custom (${format(start, 'MMM d, yyyy')} – ${format(end, 'MMM d, yyyy')})`
+        ? `Custom (${format(toDashboardTime(start), 'MMM d, yyyy')} – ${format(toDashboardTime(end), 'MMM d, yyyy')})`
         : TIMEFRAME_LABELS.custom;
 
     return {
       key: 'custom',
       label,
-      start: start ?? fallbackStart,
-      end: end ?? fallbackEnd
+      start: start ?? fromDashboardTime(startOfMonth(now)),
+      end: end ?? fromDashboardTime(endOfDay(now))
     };
   }
 
@@ -126,23 +131,23 @@ export function parseTimeframe(
       return {
         key: 'day',
         label: TIMEFRAME_LABELS.day,
-        start: startOfDay(now),
-        end: endOfDay(now)
+        start: fromDashboardTime(startOfDay(now)),
+        end: fromDashboardTime(endOfDay(now))
       };
     case 'week':
       return {
         key: 'week',
         label: TIMEFRAME_LABELS.week,
-        start: startOfWeek(now, WEEK_OPTIONS),
-        end: endOfDay(now)
+        start: fromDashboardTime(startOfWeek(now, WEEK_OPTIONS)),
+        end: fromDashboardTime(endOfDay(now))
       };
     case 'last_week': {
       const lastWeek = subWeeks(now, 1);
       return {
         key: 'last_week',
         label: TIMEFRAME_LABELS.last_week,
-        start: startOfWeek(lastWeek, WEEK_OPTIONS),
-        end: endOfWeek(lastWeek, WEEK_OPTIONS)
+        start: fromDashboardTime(startOfWeek(lastWeek, WEEK_OPTIONS)),
+        end: fromDashboardTime(endOfWeek(lastWeek, WEEK_OPTIONS))
       };
     }
     case 'next_week': {
@@ -150,24 +155,24 @@ export function parseTimeframe(
       return {
         key: 'next_week',
         label: TIMEFRAME_LABELS.next_week,
-        start: startOfWeek(nextWeek, WEEK_OPTIONS),
-        end: endOfWeek(nextWeek, WEEK_OPTIONS)
+        start: fromDashboardTime(startOfWeek(nextWeek, WEEK_OPTIONS)),
+        end: fromDashboardTime(endOfWeek(nextWeek, WEEK_OPTIONS))
       };
     }
     case 'year':
       return {
         key: 'year',
         label: TIMEFRAME_LABELS.year,
-        start: subYears(now, 1),
-        end: endOfDay(now)
+        start: fromDashboardTime(subYears(now, 1)),
+        end: fromDashboardTime(endOfDay(now))
       };
     case 'next_month': {
       const nextMonth = addMonths(now, 1);
       return {
         key: 'next_month',
         label: TIMEFRAME_LABELS.next_month,
-        start: startOfMonth(nextMonth),
-        end: endOfMonth(nextMonth)
+        start: fromDashboardTime(startOfMonth(nextMonth)),
+        end: fromDashboardTime(endOfMonth(nextMonth))
       };
     }
     case 'last_month': {
@@ -175,29 +180,29 @@ export function parseTimeframe(
       return {
         key: 'last_month',
         label: TIMEFRAME_LABELS.last_month,
-        start: startOfMonth(lastMonth),
-        end: endOfMonth(lastMonth)
+        start: fromDashboardTime(startOfMonth(lastMonth)),
+        end: fromDashboardTime(endOfMonth(lastMonth))
       };
     }
     case 'ytd':
       return {
         key: 'ytd',
         label: TIMEFRAME_LABELS.ytd,
-        start: startOfYear(now),
-        end: endOfDay(now)
+        start: fromDashboardTime(startOfYear(now)),
+        end: fromDashboardTime(endOfDay(now))
       };
     case 'all':
       return {
         key: 'all',
         label: TIMEFRAME_LABELS.all,
-        end: endOfDay(now)
+        end: fromDashboardTime(endOfDay(now))
       };
     case 'month':
       return {
         key: 'month',
         label: TIMEFRAME_LABELS.month,
-        start: startOfMonth(now),
-        end: endOfMonth(now)
+        start: fromDashboardTime(startOfMonth(now)),
+        end: fromDashboardTime(endOfMonth(now))
       };
     default: {
       const exhaustive: never = normalizedKey;
@@ -233,7 +238,7 @@ export function groupTrendByTimeframe(dates: Date[], timeframe: TimeframeInfo): 
 
     const rangeStart = timeframe.start ?? earliest;
     const rangeEnd = timeframe.end ?? latest;
-    const dayDiff = Math.max(differenceInCalendarDays(rangeEnd, rangeStart), 0);
+    const dayDiff = Math.max(differenceInCalendarDays(toDashboardTime(rangeEnd), toDashboardTime(rangeStart)), 0);
 
     const derivedKey: TimeframeKey = deriveCustomBucketKey(dayDiff);
 
@@ -243,7 +248,7 @@ export function groupTrendByTimeframe(dates: Date[], timeframe: TimeframeInfo): 
   const buckets = new Map<string, { label: string; value: number; sort: number }>();
 
   dates.forEach((date) => {
-    const d = new Date(date);
+    const d = toDashboardTime(date);
     let key: string;
     let label: string;
     let sortValue: number;
@@ -253,7 +258,7 @@ export function groupTrendByTimeframe(dates: Date[], timeframe: TimeframeInfo): 
         const hourStart = startOfHour(d);
         key = format(hourStart, 'yyyy-MM-dd-HH');
         label = format(hourStart, 'ha');
-        sortValue = hourStart.getTime();
+        sortValue = fromDashboardTime(hourStart).getTime();
         break;
       }
       case 'week':
@@ -262,7 +267,7 @@ export function groupTrendByTimeframe(dates: Date[], timeframe: TimeframeInfo): 
         const dayStart = startOfDay(d);
         key = format(dayStart, 'yyyy-MM-dd');
         label = format(dayStart, 'EEE dd');
-        sortValue = dayStart.getTime();
+        sortValue = fromDashboardTime(dayStart).getTime();
         break;
       }
       case 'month':
@@ -271,7 +276,7 @@ export function groupTrendByTimeframe(dates: Date[], timeframe: TimeframeInfo): 
         const weekStart = startOfWeek(d, WEEK_OPTIONS);
         key = `${format(weekStart, 'yyyy')}-W${format(weekStart, 'II')}`;
         label = `${format(weekStart, 'MMM d')}`;
-        sortValue = weekStart.getTime();
+        sortValue = fromDashboardTime(weekStart).getTime();
         break;
       }
       case 'year':
@@ -281,7 +286,7 @@ export function groupTrendByTimeframe(dates: Date[], timeframe: TimeframeInfo): 
         const monthStart = startOfMonth(d);
         key = `${format(monthStart, 'yyyy-MM')}`;
         label = format(monthStart, 'MMM yy');
-        sortValue = monthStart.getTime();
+        sortValue = fromDashboardTime(monthStart).getTime();
         break;
       }
       default: {
@@ -311,25 +316,25 @@ interface TimeframeBucket {
 }
 
 export function buildTimeframeBuckets(timeframe: TimeframeInfo): TimeframeBucket[] {
-  const now = new Date();
+  const now = toDashboardTime(new Date());
   let effectiveKey: TimeframeKey = timeframe.key;
   let rangeStart: Date;
   let rangeEnd: Date;
 
   if (timeframe.key === 'custom') {
-    const start = timeframe.start ?? startOfMonth(now);
-    const end = timeframe.end ?? endOfDay(now);
+    const start = timeframe.start ? toDashboardTime(timeframe.start) : startOfMonth(now);
+    const end = timeframe.end ? toDashboardTime(timeframe.end) : endOfDay(now);
     const dayDiff = Math.max(differenceInCalendarDays(end, start), 0);
     effectiveKey = deriveCustomBucketKey(dayDiff);
     rangeStart = startOfDay(start);
     rangeEnd = endOfDay(end);
   } else if (timeframe.key === 'all') {
-    rangeStart = subYears(timeframe.end ?? now, 2);
-    rangeEnd = endOfDay(timeframe.end ?? now);
+    rangeStart = subYears(timeframe.end ? toDashboardTime(timeframe.end) : now, 2);
+    rangeEnd = endOfDay(timeframe.end ? toDashboardTime(timeframe.end) : now);
     effectiveKey = 'year';
   } else {
-    rangeStart = timeframe.start ? startOfDay(timeframe.start) : startOfDay(now);
-    rangeEnd = timeframe.end ? endOfDay(timeframe.end) : endOfDay(now);
+    rangeStart = timeframe.start ? startOfDay(toDashboardTime(timeframe.start)) : startOfDay(now);
+    rangeEnd = timeframe.end ? endOfDay(toDashboardTime(timeframe.end)) : endOfDay(now);
   }
 
   const buckets: TimeframeBucket[] = [];
@@ -337,14 +342,17 @@ export function buildTimeframeBuckets(timeframe: TimeframeInfo): TimeframeBucket
 
   switch (effectiveKey) {
     case 'day': {
-      cursor = startOfHour(rangeStart);
-      const endHour = endOfDay(rangeEnd);
+      cursor = fromDashboardTime(startOfHour(rangeStart));
+      const endHour = fromDashboardTime(endOfDay(rangeEnd));
+      const seenHours = new Set<string>();
       while (cursor <= endHour) {
-        buckets.push({
-          key: format(cursor, 'yyyy-MM-dd-HH'),
-          label: format(cursor, 'ha'),
-          sort: cursor.getTime()
-        });
+        const wallTime = toDashboardTime(cursor);
+        const key = format(wallTime, 'yyyy-MM-dd-HH');
+        // Fall-back repeats an hour; its events belong to the same chart bucket.
+        if (!seenHours.has(key)) {
+          buckets.push({ key, label: format(wallTime, 'ha'), sort: cursor.getTime() });
+          seenHours.add(key);
+        }
         cursor = addHours(cursor, 1);
       }
       break;
@@ -357,7 +365,7 @@ export function buildTimeframeBuckets(timeframe: TimeframeInfo): TimeframeBucket
         buckets.push({
           key: format(cursor, 'yyyy-MM-dd'),
           label: format(cursor, 'EEE dd'),
-          sort: cursor.getTime()
+          sort: fromDashboardTime(cursor).getTime()
         });
         cursor = addDays(cursor, 1);
       }
@@ -372,7 +380,7 @@ export function buildTimeframeBuckets(timeframe: TimeframeInfo): TimeframeBucket
         buckets.push({
           key: `${format(cursor, 'yyyy')}-W${format(cursor, 'II')}`,
           label: format(cursor, 'MMM d'),
-          sort: cursor.getTime()
+          sort: fromDashboardTime(cursor).getTime()
         });
         cursor = addWeeks(cursor, 1);
       }
@@ -388,7 +396,7 @@ export function buildTimeframeBuckets(timeframe: TimeframeInfo): TimeframeBucket
         buckets.push({
           key: `${format(cursor, 'yyyy-MM')}`,
           label: format(cursor, 'MMM yy'),
-          sort: cursor.getTime()
+          sort: fromDashboardTime(cursor).getTime()
         });
         cursor = addMonths(cursor, 1);
       }
@@ -407,13 +415,13 @@ export function getTimeframeBucketKey(date: Date, timeframe: TimeframeInfo): str
   let effectiveKey: TimeframeKey = timeframe.key;
 
   if (timeframe.key === 'custom' && timeframe.start && timeframe.end) {
-    const dayDiff = Math.max(differenceInCalendarDays(timeframe.end, timeframe.start), 0);
+    const dayDiff = Math.max(differenceInCalendarDays(toDashboardTime(timeframe.end), toDashboardTime(timeframe.start)), 0);
     effectiveKey = deriveCustomBucketKey(dayDiff);
   } else if (timeframe.key === 'all') {
     effectiveKey = 'year';
   }
 
-  const d = new Date(date);
+  const d = toDashboardTime(date);
   switch (effectiveKey) {
     case 'day':
       return format(startOfHour(d), 'yyyy-MM-dd-HH');
@@ -475,42 +483,45 @@ export function getPreviousPeriodRange(timeframe: TimeframeInfo): { start: Date;
     return null;
   }
 
+  const calendarStart = toDashboardTime(currentStart);
+  const calendarEnd = toDashboardTime(currentEnd);
+
   switch (timeframe.key) {
     case 'all':
       return null;
     case 'day': {
-      const previousDay = addDays(startOfDay(currentStart), -1);
+      const previousDay = addDays(startOfDay(calendarStart), -1);
       return {
-        start: startOfDay(previousDay),
-        end: endOfDay(previousDay)
+        start: fromDashboardTime(startOfDay(previousDay)),
+        end: fromDashboardTime(endOfDay(previousDay))
       };
     }
     case 'week': {
-      const periodMs = currentEnd.getTime() - currentStart.getTime();
-      const previousEnd = new Date(currentStart.getTime() - 1);
-      const previousStart = new Date(previousEnd.getTime() - periodMs);
+      const calendarDays = differenceInCalendarDays(calendarEnd, calendarStart) + 1;
+      const previousEnd = addDays(startOfDay(calendarStart), -1);
+      const previousStart = addDays(startOfDay(calendarStart), -calendarDays);
       return {
-        start: startOfDay(previousStart),
-        end: endOfDay(previousEnd)
+        start: fromDashboardTime(previousStart),
+        end: fromDashboardTime(endOfDay(previousEnd))
       };
     }
     case 'last_week':
     case 'next_week': {
-      const weekStart = startOfWeek(currentStart, WEEK_OPTIONS);
+      const weekStart = startOfWeek(calendarStart, WEEK_OPTIONS);
       const previousStart = subWeeks(weekStart, 1);
       return {
-        start: previousStart,
-        end: endOfWeek(previousStart, WEEK_OPTIONS)
+        start: fromDashboardTime(previousStart),
+        end: fromDashboardTime(endOfWeek(previousStart, WEEK_OPTIONS))
       };
     }
     case 'month':
     case 'last_month':
     case 'next_month': {
-      const currentMonthStart = startOfMonth(currentStart);
+      const currentMonthStart = startOfMonth(calendarStart);
       const previousMonthStart = startOfMonth(subMonths(currentMonthStart, 1));
       return {
-        start: previousMonthStart,
-        end: endOfMonth(previousMonthStart)
+        start: fromDashboardTime(previousMonthStart),
+        end: fromDashboardTime(endOfMonth(previousMonthStart))
       };
     }
     case 'custom':
