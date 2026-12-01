@@ -84,6 +84,7 @@ import {
   type TrendPoint
 } from '@/lib/server/dashboard/timeframe';
 import { parseNetworkList, serializeNetworkList } from '@/utils/network-filter';
+import { selectReferralCohortPayments } from '@/lib/server/dashboard/cohort-payments';
 
 export const dynamic = 'force-dynamic';
 
@@ -136,6 +137,7 @@ interface AggregatedPayment {
   agentAttribution?: 'AHA' | 'AHA_OOS' | 'OUTSIDE_AGENT' | null;
   referral: {
     _id: Types.ObjectId;
+    borrower?: { name?: string | null };
     createdAt: Date;
     referralDate?: Date | null;
     source: 'Lender' | 'MC';
@@ -842,7 +844,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         role: role ?? null
       },
       main: {
-        funnel: { stages: [], terminal: { lostTotal: 0, terminatedTotal: 0 } },
+        funnel: { stages: [], terminal: { lostTotal: 0, terminatedTotal: 0, lostReasons: [] } },
         periodOverPeriod: null,
         summary: {
           totalReferrals: 0,
@@ -863,6 +865,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           dealsClosedList: [],
           averageDaysClosedToPaidList: [],
           closeRate: 0,
+          cohortClosedDeals: 0,
           afcDealsLost: 0,
           afcDealsLostList: [],
           afcAttachRate: 0,
@@ -1272,6 +1275,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     context.networkFilter === null
       ? referrals
       : referrals.filter((referral) => matchesNetwork(getReferralDesignation(referral)));
+  // Close-rate numerators follow the same referral channel as their denominator.
+  // An AHA OOS intake closed by an AHA agent still belongs to the AHA OOS cohort.
+  // Agent-attributed closing and revenue metrics continue using paymentsByNetwork.
+  const referralCohortPayments = selectReferralCohortPayments(paymentsWithMetric, referralsByNetwork);
 
   // M-1: anchor the referral-in-timeframe check on min(referralDate, createdAt)
   // so a back-dated referralDate counts in the correct period per AGENTS.md.
@@ -1325,6 +1332,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     (payment) =>
       isClosedDealEligible(payment) &&
       filteredReferralIds.has(payment.referral._id.toString())
+  );
+  const channelCohortClosedDeals = referralCohortPayments.filter(
+    (payment) => isClosedDealEligible(payment) && filteredReferralIds.has(payment.referral._id.toString())
   );
 
   // Deals closed in the selected period: closing date, not the day the deal
@@ -1483,7 +1493,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     );
   });
   const cohortCloseRateSummary = computeCohortCloseRate(
-    dealsClosedForCloseRate.length,
+    channelCohortClosedDeals.length,
     totalReferrals
   );
 
@@ -1707,6 +1717,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const funnelInputs: FunnelReferralInput[] = filteredReferrals.map((referral) => ({
     _id: referral._id,
     status: referral.status as string | undefined,
+    lostReason: referral.lostReason ?? null,
     statusLastUpdated: referral.statusLastUpdated ?? null,
     createdAt: referral.createdAt ?? null,
     referralDate: referral.referralDate ?? null,
@@ -1832,7 +1843,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // Close Rate: cohort-based (deals from referrals anchored in month X / referrals in month X)
   // Count closed, payment sent, and paid deals for a consistent closed-deal definition.
   const dealsFromCohort = new Map<string, number>();
-  paymentsByNetwork.forEach((payment) => {
+  referralCohortPayments.forEach((payment) => {
     if (!isClosedDealEligible(payment)) return;
 
     const cohortAnchor = getReferralTimeframeAnchor(payment.referral);
@@ -1892,10 +1903,10 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   });
 
   // Close rate per bucket: deals whose referral is anchored in that bucket.
-  // Use paymentsByNetwork (all payments) to count deals from referrals anchored in each bucket,
+  // Use the referral-channel cohort to count deals from referrals anchored in each bucket,
   // regardless of when the deal closed (cohort-based calculation)
   const dealsClosedByReferralBucket = new Map<string, number>();
-  paymentsByNetwork.forEach((payment) => {
+  referralCohortPayments.forEach((payment) => {
     if (!isClosedDealEligible(payment)) return;
     const cohortAnchor = getReferralTimeframeAnchor(payment.referral);
     if (!cohortAnchor) return;
@@ -4336,6 +4347,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const terminatedDeals = terminatedWithinNetwork.map((payment) => ({
     id: payment._id.toString(),
+    referralId: payment.referral._id.toString(),
+    borrowerName: payment.referral.borrower?.name?.trim() || 'Unnamed client',
     reasonKey: payment.terminatedReason ?? 'unknown',
     reasonLabel: TERMINATED_REASON_LABELS[payment.terminatedReason ?? 'unknown'] ?? 'Unknown',
     lostReferralFeeCents: resolveTerminatedDealLostFeeCents(payment),
@@ -4406,7 +4419,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     // C-4: cohort-align close rate — prior period's closed-deal count must be
     // referrals that were *created* in the prior window, not payments whose
     // metricDate happens to fall in the prior window.
-    const prevCohortDealsClosed = paymentsByNetwork.filter((payment) => {
+    const prevCohortDealsClosed = referralCohortPayments.filter((payment) => {
       if (!isClosedDealEligible(payment)) return false;
       return prevReferralIdSet.has(payment.referral._id.toString());
     });
@@ -4475,6 +4488,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         dealsClosedList,
         averageDaysClosedToPaidList,
         closeRate: cohortCloseRateSummary,
+        cohortClosedDeals: channelCohortClosedDeals.length,
         revenueRealizationRatePercent:
           realizedRevenueCents + expectedRevenueCents > 0
             ? safePercent(realizedRevenueCents, realizedRevenueCents + expectedRevenueCents)

@@ -1,8 +1,9 @@
 import { Schema, model, models, type Model, type Types } from 'mongoose';
+import type { DashboardReportOptions } from '@/lib/dashboard-report-config';
 
 export type ScheduledReportCadence = 'daily' | 'weekly' | 'monthly';
 
-export interface ScheduledReportDocument {
+export interface ScheduledReportDocument extends DashboardReportOptions {
   _id: Types.ObjectId;
   name: string;
   reportName: string;
@@ -29,6 +30,8 @@ const scheduledReportSchema = new Schema<ScheduledReportDocument>(
     reportTimeframe: { type: String, required: true, default: 'This month' },
     customStartDate: { type: String, default: null },
     customEndDate: { type: String, default: null },
+    metricSettings: { type: Schema.Types.Mixed, default: () => ({}) },
+    upcomingClosingDays: { type: Number, default: 7, min: 1, max: 90 },
     metrics: { type: [String], required: true, default: [] },
     network: { type: String, enum: ['ALL', 'AHA', 'AHA_OOS', 'AGIT'], default: 'ALL' },
     recipients: { type: [String], required: true, default: [] },

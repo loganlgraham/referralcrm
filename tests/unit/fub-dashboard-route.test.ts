@@ -19,6 +19,7 @@ const request = (query = '') => new NextRequest(`https://referrio.app/api/dashbo
 beforeEach(() => {
   jest.resetAllMocks();
   delete process.env.REFERRIO_SOP_SECRET;
+  delete process.env.REFERRIO_SOP_URL;
   process.env.REFERRIO_FUB_ACCOUNT_ID = '1846967076';
   process.env.REFERRIO_INTELLIGENCE_URL = 'https://fub-intelligence-agent.vercel.app/api/integration/referrio/customer';
   process.env.REFERRIO_INTEGRATION_SECRET = 'test-only-secret';
@@ -64,6 +65,34 @@ test('uses a dashboard-only secret without requiring the broader integration cre
   process.env.REFERRIO_SOP_SECRET = 'dashboard-only';
   expect((await GET(request())).status).toBe(200);
   expect(fetchSopDashboard).toHaveBeenCalledWith(expect.objectContaining({ secret: 'dashboard-only' }));
+});
+
+test('uses the separate SOP connection and credential without changing the customer activity URL', async () => {
+  (canViewFubDashboard as jest.Mock).mockResolvedValue(true);
+  const customerUrl = process.env.REFERRIO_INTELLIGENCE_URL;
+  process.env.REFERRIO_SOP_URL = 'https://sop.example.com/api/integration/referrio/customer';
+  process.env.REFERRIO_SOP_SECRET = 'dashboard-only';
+  expect((await GET(request())).status).toBe(200);
+  expect(fetchSopDashboard).toHaveBeenCalledWith(expect.objectContaining({
+    url: process.env.REFERRIO_SOP_URL, secret: 'dashboard-only'
+  }));
+  expect(process.env.REFERRIO_INTELLIGENCE_URL).toBe(customerUrl);
+});
+
+test('retains the original integration connection when no SOP URL override is configured', async () => {
+  (canViewFubDashboard as jest.Mock).mockResolvedValue(true);
+  expect((await GET(request())).status).toBe(200);
+  expect(fetchSopDashboard).toHaveBeenCalledWith(expect.objectContaining({
+    url: process.env.REFERRIO_INTELLIGENCE_URL, secret: 'test-only-secret'
+  }));
+});
+
+test('fails closed on an invalid SOP override instead of sending its credential to the fallback backend', async () => {
+  (canViewFubDashboard as jest.Mock).mockResolvedValue(true);
+  process.env.REFERRIO_SOP_URL = 'https://sop.example.com/wrong-path';
+  expect(await (await GET(request('?access=1'))).json()).toEqual({ allowed: true, configured: false });
+  expect((await GET(request())).status).toBe(503);
+  expect(fetchSopDashboard).not.toHaveBeenCalled();
 });
 
 test('loads decisions only for authoritative Day 31 notes and rechecks permission after reading remote evidence', async () => {

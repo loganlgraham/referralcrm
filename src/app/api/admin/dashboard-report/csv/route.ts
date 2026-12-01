@@ -3,20 +3,8 @@ import { NextRequest, NextResponse } from 'next/server';
 import { connectMongo } from '@/lib/mongoose';
 import { requireAdmin } from '@/lib/auth';
 import { getAppOrigin } from '@/lib/server/app-origin';
-import {
-  buildDashboardReport,
-  type DashboardReportMetricId,
-  type NetworkFilter
-} from '@/lib/server/dashboard-report';
-
-type CsvPayload = {
-  reportName?: string;
-  reportTimeframe?: string;
-  customStartDate?: string;
-  customEndDate?: string;
-  metrics?: DashboardReportMetricId[];
-  network?: NetworkFilter;
-};
+import { buildDashboardReport } from '@/lib/server/dashboard-report';
+import { dashboardReportConfigSchema } from '@/lib/dashboard-report-config';
 
 function slugify(value: string): string {
   return value
@@ -27,11 +15,9 @@ function slugify(value: string): string {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const payload = (await request.json()) as CsvPayload;
-  const metrics = (payload.metrics ?? []).filter(Boolean);
-  if (!metrics.length) {
-    return new NextResponse('Select at least one metric to include.', { status: 400 });
-  }
+  const payload: unknown = await request.json().catch(() => null);
+  const config = dashboardReportConfigSchema.safeParse(payload);
+  if (!config.success) return new NextResponse(config.error.issues[0].message, { status: 400 });
 
   await connectMongo();
 
@@ -42,17 +28,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return new NextResponse(message, { status });
   }
 
-  const reportName = payload.reportName?.trim() || 'Performance dashboard export';
+  const { reportName } = config.data;
 
   let report;
   try {
     report = await buildDashboardReport({
-      reportName,
-      reportTimeframe: payload.reportTimeframe || 'This month',
-      customStartDate: payload.customStartDate,
-      customEndDate: payload.customEndDate,
-      metrics,
-      network: payload.network ?? 'ALL',
+      ...config.data,
       origin: getAppOrigin(request),
       auth: { kind: 'cookie', cookie: request.headers.get('cookie') ?? '' }
     });

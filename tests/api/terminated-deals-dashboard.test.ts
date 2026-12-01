@@ -97,6 +97,7 @@ const makeTerminatedPayment = (overrides: Record<string, unknown>, referralOverr
   referral: {
     _id: new Types.ObjectId(),
     createdAt: subMonths(now, 6),
+    borrower: { name: 'Report Test Client' },
     origin: 'admin',
     clientType: 'Buyer',
     referralFeeDueCents: 0,
@@ -192,6 +193,13 @@ describe('Terminated Deals card lost referral fees', () => {
     expect(card.totalLostReferralFeeCents).toBe(
       card.deals.reduce((sum, deal) => sum + deal.lostReferralFeeCents, 0)
     );
+    expect(card.deals.find((deal) => deal.id === dealsById.adminTerminatedToday._id.toString())).toEqual(
+      expect.objectContaining({
+        borrowerName: 'Report Test Client',
+        referralId: dealsById.adminTerminatedToday.referral._id.toString(),
+        reasonLabel: 'Inspection'
+      })
+    );
   });
 
   it('dashboard report shows the same corrected lost-fee total', async () => {
@@ -210,5 +218,14 @@ describe('Terminated Deals card lost referral fees', () => {
     expect(section?.rows).toEqual(
       expect.arrayContaining([{ label: 'Lost referral fees (total)', value: '$10,875' }])
     );
+    expect(section?.rows).toContainEqual(expect.objectContaining({
+      label: 'Deal: Report Test Client',
+      value: 'Inspection',
+      description: 'Lost referral fee: $4,125',
+      links: expect.arrayContaining([{
+        label: 'View deal',
+        url: `https://referrio.app/referrals/${dealsById.adminTerminatedToday.referral._id}#deal-${dealsById.adminTerminatedToday._id}`
+      }])
+    }));
   });
 });

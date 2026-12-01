@@ -94,8 +94,11 @@ export function parseTimeframe(
     const startDate = parseDateOnly(startParam);
     const endDate = parseDateOnly(endParam);
 
-    let start = startDate ? startOfDay(startDate) : null;
-    let end = endDate ? endOfDay(endDate) : null;
+    // Reports supply exact Mountain-time boundaries as ISO timestamps. Preserve
+    // those instants; expanding them in the server timezone changes the cohort.
+    // Date-only dashboard inputs retain their existing whole-day behavior.
+    let start = startDate ? (startParam?.includes('T') ? startDate : startOfDay(startDate)) : null;
+    let end = endDate ? (endParam?.includes('T') ? endDate : endOfDay(endDate)) : null;
 
     if (start && end && start > end) {
       const temp = start;

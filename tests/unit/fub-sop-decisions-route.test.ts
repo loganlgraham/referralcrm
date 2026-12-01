@@ -23,6 +23,7 @@ const get = (query = `?personId=75&reviewId=${REVIEW_ID}`) => new NextRequest(`h
 
 beforeEach(() => {
   jest.clearAllMocks();
+  delete process.env.REFERRIO_SOP_URL;
   process.env.REFERRIO_FUB_ACCOUNT_ID = '1846967076';
   process.env.REFERRIO_INTELLIGENCE_URL = 'https://fub-intelligence-agent.vercel.app/api/integration/referrio/customer';
   process.env.REFERRIO_SOP_SECRET = 'test-dashboard-secret';
@@ -69,7 +70,7 @@ test('saves with server session identity and returns private data', async () => 
   const response = await POST(post());
   expect(response.status).toBe(200);
   expect(response.headers.get('cache-control')).toContain('no-store');
-  expect(fetchSopReview).toHaveBeenCalledWith(expect.objectContaining({ personId: 75, reviewId: REVIEW_ID, accountId: '1846967076', secret: 'test-dashboard-secret' }));
+  expect(fetchSopReview).toHaveBeenCalledWith(expect.objectContaining({ personId: 75, reviewId: REVIEW_ID, accountId: '1846967076', secret: 'test-dashboard-secret', url: process.env.REFERRIO_INTELLIGENCE_URL }));
   expect(saveDay31Decision).toHaveBeenCalledWith({ command: BODY, origin: REVIEW, reviewerId: REVIEWER });
   expect(canViewFubDashboard).toHaveBeenCalledTimes(2);
 });
@@ -91,4 +92,22 @@ test('reads only decisions tied to the verified review and rejects invalid IDs',
   expect(await response.json()).toEqual({ record: null });
   expect(readDay31Decisions).toHaveBeenCalledWith([REVIEW]);
   expect(response.headers.get('cache-control')).toContain('no-store');
+});
+
+test('validates Day 31 evidence against the separate SOP backend for both reads and decisions', async () => {
+  process.env.REFERRIO_SOP_URL = 'https://sop.example.com/api/integration/referrio/customer';
+  expect((await GET(get())).status).toBe(200);
+  expect((await POST(post())).status).toBe(200);
+  expect(fetchSopReview).toHaveBeenCalledTimes(2);
+  for (const call of (fetchSopReview as jest.Mock).mock.calls) {
+    expect(call[0]).toEqual(expect.objectContaining({ url: process.env.REFERRIO_SOP_URL, secret: 'test-dashboard-secret' }));
+  }
+});
+
+test('rejects an invalid SOP backend before any evidence read or decision write', async () => {
+  process.env.REFERRIO_SOP_URL = 'https://sop.example.com/api/integration/referrio/customer?redirect=other';
+  expect((await GET(get())).status).toBe(503);
+  expect((await POST(post())).status).toBe(503);
+  expect(fetchSopReview).not.toHaveBeenCalled();
+  expect(saveDay31Decision).not.toHaveBeenCalled();
 });

@@ -834,7 +834,7 @@ function DealCard({
   ];
 
   return (
-    <div className="flex flex-col gap-4 rounded-card border border-border bg-surface p-4 sm:p-5">
+    <div id={`deal-${deal._id}`} className="flex scroll-mt-24 flex-col gap-4 rounded-card border border-border bg-surface p-4 sm:p-5">
       <div className="flex items-start gap-3">
         <div className="min-w-0 flex-1">
           <h3 className="truncate text-base font-bold tracking-[-0.01em] text-foreground">
@@ -1212,6 +1212,25 @@ export function ReferralDeals({
   borrowerName = 'this referral',
 }: ReferralDealsProps) {
   const [showPastDeals, setShowPastDeals] = useState(false);
+
+  useEffect(() => {
+    let frame: number | undefined;
+    const revealLinkedDeal = () => {
+      const target = window.location.hash.slice(1);
+      if (!deals.some((deal) => `deal-${deal._id}` === target)) return;
+      setShowPastDeals(true);
+      frame = window.requestAnimationFrame(() => {
+        document.getElementById(target)?.scrollIntoView({ block: 'start' });
+      });
+    };
+    revealLinkedDeal();
+    window.addEventListener('hashchange', revealLinkedDeal);
+    return () => {
+      if (frame !== undefined) window.cancelAnimationFrame(frame);
+      window.removeEventListener('hashchange', revealLinkedDeal);
+    };
+  }, [deals, showPastDeals]);
+
   const [status, setStatus] = useState<DealStatus>('under_contract');
   const [markPaid, setMarkPaid] = useState(false);
   const [expectedAmount, setExpectedAmount] = useState('');

@@ -1,4 +1,4 @@
-import { normalizeReferralStatus, type ReferralStatus } from '@/constants/referrals';
+import { LOST_REASON_LABELS, normalizeLostReason, normalizeReferralStatus, type ReferralStatus } from '@/constants/referrals';
 
 export const FUNNEL_STAGE_ORDER = [
   'New Lead',
@@ -59,6 +59,7 @@ type SlaLike = {
 export interface FunnelReferralInput {
   _id: { toString(): string } | string;
   status?: string | ReferralStatus;
+  lostReason?: string | null;
   statusLastUpdated?: Date | string | null;
   createdAt?: Date | string | null;
   referralDate?: Date | string | null;
@@ -80,6 +81,7 @@ export interface ConversionFunnelResult {
   terminal: {
     lostTotal: number;
     terminatedTotal: number;
+    lostReasons: Array<{ label: string; count: number }>;
   };
 }
 
@@ -113,6 +115,14 @@ interface PerReferralAnalysis {
   enteredAt: Partial<Record<FunnelStageName, Date>>;
   maxStageIndex: number;
   terminalOutcome: FunnelTerminalState | null;
+  lostReason: string | null;
+}
+
+function recordedLostReason(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const reason = value.trim();
+  const knownReason = normalizeLostReason(reason);
+  return knownReason ? LOST_REASON_LABELS[knownReason] : reason;
 }
 
 function analyzeReferral(
@@ -220,7 +230,33 @@ function analyzeReferral(
     }
   }
 
-  return { enteredAt, maxStageIndex, terminalOutcome };
+  let lostReason: string | null = null;
+  if (terminalOutcome === 'Lost') {
+    if (currentNormalized === 'Lost') {
+      lostReason = recordedLostReason(referral.lostReason);
+    } else {
+      // Reopened referrals still belong to the funnel's historical Lost total.
+      // Recover the reason only from their most recent lost episode, including
+      // the previous value recorded when reopening cleared the current reason.
+      const lostAt = statusTransitions.filter((entry) => entry.newStage === 'Lost').pop()?.timestamp;
+      const reopenedAt = lostAt && statusTransitions.find((entry) => entry.timestamp > lostAt && entry.newStage !== null && entry.newStage !== 'Lost')?.timestamp;
+      if (lostAt) {
+        const reasonChanges = auditEntries
+          .filter((entry) => entry.field === 'lostReason')
+          .map((entry) => ({ ...entry, date: toDate(entry.timestamp) }))
+          .filter((entry): entry is typeof entry & { date: Date } => entry.date !== null && entry.date >= lostAt && (!reopenedAt || entry.date <= reopenedAt))
+          .sort((a, b) => a.date.getTime() - b.date.getTime());
+        const latestReason = reasonChanges[reasonChanges.length - 1];
+        if (latestReason) {
+          lostReason = recordedLostReason(latestReason.newValue) ??
+            (reopenedAt && latestReason.date.getTime() === reopenedAt.getTime()
+              ? recordedLostReason(latestReason.previousValue) : null);
+        }
+      }
+    }
+  }
+
+  return { enteredAt, maxStageIndex, terminalOutcome, lostReason };
 }
 
 const MS_PER_DAY = 1000 * 60 * 60 * 24;
@@ -286,13 +322,23 @@ export function buildConversionFunnel(
 
   let lostTotal = 0;
   let terminatedTotal = 0;
+  const lostReasonCounts = new Map<string, number>();
   for (const analysis of analyses) {
-    if (analysis.terminalOutcome === 'Lost') lostTotal += 1;
+    if (analysis.terminalOutcome === 'Lost') {
+      lostTotal += 1;
+      const reason = analysis.lostReason ?? 'Reason not recorded';
+      lostReasonCounts.set(reason, (lostReasonCounts.get(reason) ?? 0) + 1);
+    }
     else if (analysis.terminalOutcome === 'Terminated') terminatedTotal += 1;
   }
 
   return {
     stages,
-    terminal: { lostTotal, terminatedTotal }
+    terminal: {
+      lostTotal,
+      terminatedTotal,
+      lostReasons: Array.from(lostReasonCounts, ([label, count]) => ({ label, count }))
+        .sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+    }
   };
 }

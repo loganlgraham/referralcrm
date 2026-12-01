@@ -66,7 +66,7 @@ function readReview(personId: number, reviewId: string) {
   return fetchSopReview({
     personId,
     reviewId,
-    url: process.env.REFERRIO_INTELLIGENCE_URL ?? '',
+    url: process.env.REFERRIO_SOP_URL ?? process.env.REFERRIO_INTELLIGENCE_URL ?? '',
     accountId: process.env.REFERRIO_FUB_ACCOUNT_ID ?? '',
     secret: process.env.REFERRIO_SOP_SECRET ?? process.env.REFERRIO_INTEGRATION_SECRET ?? '',
   });
@@ -75,7 +75,7 @@ function readReview(personId: number, reviewId: string) {
 function connectionConfigured(): boolean {
   return process.env.REFERRIO_FUB_ACCOUNT_ID === VERIFIED_FUB_ACCOUNT_ID &&
     Boolean(process.env.REFERRIO_SOP_SECRET ?? process.env.REFERRIO_INTEGRATION_SECRET) &&
-    trustedIntelligenceUrl(process.env.REFERRIO_INTELLIGENCE_URL ?? '') !== null;
+    trustedIntelligenceUrl(process.env.REFERRIO_SOP_URL ?? process.env.REFERRIO_INTELLIGENCE_URL ?? '') !== null;
 }
 
 function parseId(value: string | null): number | null {

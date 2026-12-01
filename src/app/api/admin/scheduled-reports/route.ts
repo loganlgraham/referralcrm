@@ -2,38 +2,9 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { connectMongo } from '@/lib/mongoose';
 import { requireAdmin } from '@/lib/auth';
-import {
-  ScheduledReport,
-  computeNextRunAt,
-  type ScheduledReportCadence
-} from '@/models/scheduled-report';
-import { DASHBOARD_REPORT_METRICS } from '@/lib/server/dashboard-report';
-
-const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-const VALID_METRICS = new Set(DASHBOARD_REPORT_METRICS.map((m) => m.id));
-const VALID_CADENCES: ScheduledReportCadence[] = ['daily', 'weekly', 'monthly'];
-const VALID_NETWORKS = new Set(['ALL', 'AHA', 'AHA_OOS', 'AGIT']);
-
-type CreatePayload = {
-  name?: string;
-  reportName?: string;
-  reportTimeframe?: string;
-  customStartDate?: string;
-  customEndDate?: string;
-  metrics?: string[];
-  network?: 'ALL' | 'AHA' | 'AHA_OOS' | 'AGIT';
-  recipients?: string[] | string;
-  cadence?: ScheduledReportCadence;
-  attachCsv?: boolean;
-  enabled?: boolean;
-};
-
-function parseRecipients(payload: CreatePayload): string[] {
-  const raw: string[] = [];
-  if (Array.isArray(payload.recipients)) raw.push(...payload.recipients);
-  else if (typeof payload.recipients === 'string') raw.push(...payload.recipients.split(/[,;]/));
-  return Array.from(new Set(raw.map((entry) => entry.trim()).filter(Boolean)));
-}
+import { ScheduledReport, computeNextRunAt } from '@/models/scheduled-report';
+import { dashboardReportConfigSchema } from '@/lib/dashboard-report-config';
+import { reportDeliverySchema, reportScheduleSchema } from '@/lib/server/dashboard-report-request';
 
 export async function GET(): Promise<NextResponse> {
   await connectMongo();
@@ -56,6 +27,8 @@ export async function GET(): Promise<NextResponse> {
       reportTimeframe: schedule.reportTimeframe,
       customStartDate: schedule.customStartDate ?? null,
       customEndDate: schedule.customEndDate ?? null,
+      metricSettings: schedule.metricSettings ?? {},
+      upcomingClosingDays: schedule.upcomingClosingDays ?? 7,
       metrics: schedule.metrics,
       network: schedule.network,
       recipients: schedule.recipients,
@@ -70,7 +43,7 @@ export async function GET(): Promise<NextResponse> {
 }
 
 export async function POST(request: NextRequest): Promise<NextResponse> {
-  const payload = (await request.json()) as CreatePayload;
+  const payload: unknown = await request.json().catch(() => null);
 
   await connectMongo();
   let session;
@@ -81,44 +54,19 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return new NextResponse(message, { status });
   }
 
-  const cadence = payload.cadence;
-  if (!cadence || !VALID_CADENCES.includes(cadence)) {
-    return new NextResponse('Invalid cadence (use daily, weekly, or monthly).', { status: 400 });
-  }
-
-  const metrics = (payload.metrics ?? []).filter((m): m is string => Boolean(m) && VALID_METRICS.has(m as never));
-  if (!metrics.length) {
-    return new NextResponse('Select at least one metric to include.', { status: 400 });
-  }
-
-  const recipients = parseRecipients(payload);
-  if (recipients.length === 0) {
-    return new NextResponse('At least one recipient email is required.', { status: 400 });
-  }
-  const invalid = recipients.filter((email) => !EMAIL_REGEX.test(email));
-  if (invalid.length > 0) {
-    return new NextResponse(`Invalid recipient email(s): ${invalid.join(', ')}`, { status: 400 });
-  }
-
-  const network: 'ALL' | 'AHA' | 'AHA_OOS' | 'AGIT' = VALID_NETWORKS.has(payload.network ?? 'ALL')
-    ? (payload.network ?? 'ALL')
-    : 'ALL';
-
-  const name = payload.name?.trim() || `${cadence} schedule`;
-  const reportName = payload.reportName?.trim() || 'Performance dashboard export';
-
+  const config = dashboardReportConfigSchema.safeParse(payload);
+  const delivery = reportDeliverySchema.safeParse(payload);
+  const scheduling = reportScheduleSchema.safeParse(payload);
+  if (!config.success) return new NextResponse(config.error.issues[0].message, { status: 400 });
+  if (!delivery.success) return new NextResponse(delivery.error.issues[0].message, { status: 400 });
+  if (!scheduling.success) return new NextResponse(scheduling.error.issues[0].message, { status: 400 });
+  const { cadence, enabled } = scheduling.data;
   const created = await ScheduledReport.create({
-    name,
-    reportName,
-    reportTimeframe: payload.reportTimeframe || 'This month',
-    customStartDate: payload.customStartDate || null,
-    customEndDate: payload.customEndDate || null,
-    metrics,
-    network,
-    recipients,
+    ...config.data,
+    ...delivery.data,
+    name: scheduling.data.name || `${config.data.reportName} (${cadence})`,
     cadence,
-    attachCsv: Boolean(payload.attachCsv),
-    enabled: payload.enabled !== false,
+    enabled,
     nextRunAt: computeNextRunAt(cadence),
     createdBy: session.user?.id ?? session.user?.email ?? null
   });

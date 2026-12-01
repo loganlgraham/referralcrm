@@ -38,7 +38,7 @@ describe('buildConversionFunnel', () => {
   it('emits exactly the six active-pipeline stages in order', () => {
     const result = buildConversionFunnel([]);
     expect(result.stages.map((s) => s.status)).toEqual(FUNNEL_STAGE_ORDER);
-    expect(result.terminal).toEqual({ lostTotal: 0, terminatedTotal: 0 });
+    expect(result.terminal).toEqual({ lostTotal: 0, terminatedTotal: 0, lostReasons: [] });
   });
 
   it('counts referrals cumulatively using maxStageReached from audit history', () => {
@@ -247,7 +247,7 @@ describe('buildConversionFunnel', () => {
       })
     ];
     const { stages, terminal } = buildConversionFunnel(referrals);
-    expect(terminal).toEqual({ lostTotal: 1, terminatedTotal: 1 });
+    expect(terminal).toEqual({ lostTotal: 1, terminatedTotal: 1, lostReasons: [{ label: 'Reason not recorded', count: 1 }] });
     const newLead = stages.find((s) => s.status === 'New Lead');
     expect(newLead?.count).toBe(3);
     const pairedStage = stages.find((s) => s.status === 'Paired');
@@ -257,6 +257,51 @@ describe('buildConversionFunnel', () => {
     // Neither Lost nor Terminated appear as stage rows
     expect(stages.map((s) => s.status)).not.toContain('Lost');
     expect(stages.map((s) => s.status)).not.toContain('Terminated');
+  });
+
+  it('breaks down the same Lost cohort with readable recorded reasons and reconciles missing reasons', () => {
+    const { terminal } = buildConversionFunnel([
+      referral('lost-a', { status: 'Lost', lostReason: 'not_qualified' }),
+      referral('lost-b', { status: 'Lost', lostReason: ' not_qualified ' }),
+      referral('lost-c', { status: 'Lost', lostReason: '  ' }),
+      referral('lost-d', { status: 'Lost', lostReason: 'Legacy recorded reason' }),
+      referral('active', { status: 'Active Lead', lostReason: 'not_qualified' }),
+      referral('terminated', { status: 'Terminated', lostReason: 'not_qualified' })
+    ]);
+    expect(terminal.lostTotal).toBe(4);
+    expect(terminal.lostReasons).toEqual([
+      { label: 'Not qualified to buy', count: 2 },
+      { label: 'Legacy recorded reason', count: 1 },
+      { label: 'Reason not recorded', count: 1 }
+    ]);
+    expect(terminal.lostReasons.reduce((sum, reason) => sum + reason.count, 0)).toBe(terminal.lostTotal);
+  });
+
+  it('recovers the most recent historical loss reason after reopening without reusing an older loss', () => {
+    const history = [
+      statusChange('Paired', 'Lost', '2026-01-02T00:00:00Z'),
+      { field: 'lostReason', newValue: 'not_qualified', timestamp: day('2026-01-02T00:00:00Z') },
+      statusChange('Lost', 'Active Lead', '2026-01-03T00:00:00Z'),
+      { field: 'lostReason', previousValue: 'not_qualified', newValue: null, timestamp: day('2026-01-03T00:00:00Z') },
+      statusChange('Active Lead', 'Lost', '2026-01-04T00:00:00Z'),
+      statusChange('Lost', 'In Communication', '2026-01-05T00:00:00Z')
+    ];
+    const { terminal } = buildConversionFunnel([
+      referral('known-reopened', { status: 'Active Lead', audit: history.slice(0, 4).reverse() }),
+      referral('later-loss-missing', { status: 'In Communication', audit: history }),
+      referral('corrected-reason', { status: 'Active Lead', audit: [
+        ...history.slice(0, 2),
+        { field: 'lostReason', previousValue: 'not_qualified', newValue: 'no_longer_buying', timestamp: day('2026-01-02T12:00:00Z') },
+        statusChange('Lost', 'Active Lead', '2026-01-03T00:00:00Z'),
+        { field: 'lostReason', previousValue: 'no_longer_buying', newValue: null, timestamp: day('2026-01-03T00:00:00Z') }
+      ] })
+    ]);
+    expect(terminal.lostTotal).toBe(3);
+    expect(terminal.lostReasons).toEqual([
+      { label: 'No longer buying / timeline changed', count: 1 },
+      { label: 'Not qualified to buy', count: 1 },
+      { label: 'Reason not recorded', count: 1 }
+    ]);
   });
 
   it('accepts dashboard route–shaped lean audit entries (real audit array, not re-mapped)', () => {
