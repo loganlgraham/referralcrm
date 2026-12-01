@@ -90,9 +90,28 @@ export async function getFubAgentChoices() {
 
 export function createLiveFubClient(fubUserId: number): MockFubClient {
   return {
-    resolveCustomer: (input) =>
-      perform('resolve_customer', { ...input, fubUserId }),
-    assignAgent: (input) => perform('assign_agent', input),
+    resolveCustomer: async (input) => {
+      const result = await perform<{ personId: number; created: boolean; source?: string }>('resolve_customer', { ...input, fubUserId });
+      if (input.leadSource && result.created !== false && result.source !== input.leadSource) {
+        throw new MockFubOperationError('ambiguous', 'fub_source_unconfirmed', 'The customer may have been created, but Follow Up Boss did not confirm AFC as the lead source. Check the FUB contact before retrying.');
+      }
+      return result;
+    },
+    assignAgent: async (input) => {
+      const result = await perform<{ previousUserId: number | null; assignedUserId: number; tags?: string[]; assignedLenderId?: number | null; assignmentPreserved?: boolean }>('assign_agent', input);
+      if (input.preserveExistingAssignment && result.assignmentPreserved === true) {
+        if (!Number.isSafeInteger(result.assignedUserId) || result.assignedUserId <= 0 || result.previousUserId !== result.assignedUserId)
+          throw new MockFubOperationError('ambiguous', 'fub_assignment_unconfirmed', 'Follow Up Boss did not confirm the current agent. Check the contact before retrying.');
+        return result;
+      }
+      if (input.tags?.some((tag) => !result.tags?.includes(tag))) {
+        throw new MockFubOperationError('definitive', 'fub_tags_unconfirmed', 'Follow Up Boss did not confirm the referral tag. Retry the send.');
+      }
+      if (input.assignedLenderId && result.assignedLenderId !== input.assignedLenderId) {
+        throw new MockFubOperationError('definitive', 'fub_lender_unconfirmed', 'Follow Up Boss did not confirm Logan Graham as lender. Retry the send.');
+      }
+      return result;
+    },
     populateFields: (input) => perform('populate_fields', input),
     addNote: (input) => perform('add_note', input),
   };

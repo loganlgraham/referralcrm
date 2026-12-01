@@ -114,6 +114,95 @@ function successfulClient(
 }
 
 describe('mock FUB approval orchestrator', () => {
+  it.each([null, 501])('sends only the reengagement note for an existing assigned contact (link %s)', async (existingPersonId) => {
+    const repository = createRepository();
+    const note = { key: 'reengagement', label: 'Reengaged with AFC', body: 'Personalized MC contact details' };
+    const client = successfulClient({
+      resolveCustomer: jest.fn(async () => ({ personId: 501, created: false })),
+      assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })),
+    });
+    const input = { ...approval, existingPersonId, allowReengagement: true, reengagementNote: note };
+    const result = await runMockFubApproval(input, { repository, client });
+    expect(result.status).toBe('success');
+    expect(result.steps.find(step => step.name === 'populate_fields')?.status).toBe('skipped');
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ preserveExistingAssignment: true }));
+    expect(client.populateFields).not.toHaveBeenCalled();
+    expect(client.addNote).toHaveBeenCalledWith(expect.objectContaining({ personId: 501, note }));
+    await runMockFubApproval(input, { repository, client });
+    expect(client.addNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves new-contact and OOS assignment behavior', async () => {
+    for (const input of [{ ...approval, allowReengagement: true }, { ...approval, existingPersonId: 501, allowReengagement: false }]) {
+      const client = successfulClient();
+      expect((await runMockFubApproval(input, { repository: createRepository(), client })).status).toBe('success');
+      expect(client.assignAgent).toHaveBeenCalledWith(expect.not.objectContaining({ preserveExistingAssignment: true }));
+      expect(client.populateFields).toHaveBeenCalledTimes(1);
+      expect(client.addNote).toHaveBeenCalledWith(expect.objectContaining({ note: approval.note }));
+    }
+  });
+
+  it('retries only a definitively rejected reengagement note and blocks uncertain retries', async () => {
+    for (const certainty of ['definitive', 'ambiguous'] as const) {
+      const repository = createRepository();
+      const addNote = jest.fn().mockRejectedValueOnce(new MockFubOperationError(certainty, 'note_error', 'Note unavailable')).mockResolvedValue({ created: true });
+      const client = successfulClient({ addNote, assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })) });
+      const input = { ...approval, existingPersonId: 501, allowReengagement: true, reengagementNote: { key: 'reengagement', label: 'Reengaged', body: 'Details' } };
+      await runMockFubApproval(input, { repository, client });
+      const retry = await runMockFubApproval(input, { repository, client });
+      expect(retry.status).toBe(certainty === 'definitive' ? 'success' : 'ambiguous');
+      expect(client.assignAgent).toHaveBeenCalledTimes(1);
+      expect(client.populateFields).not.toHaveBeenCalled();
+      expect(addNote).toHaveBeenCalledTimes(certainty === 'definitive' ? 2 : 1);
+    }
+  });
+  it.each([null, 501])('sends AFC on creation and preserves existing linked customer sources (%s)', async (existingPersonId) => {
+    const repository = createRepository();
+    const client = successfulClient();
+    const input = { ...approval, existingPersonId, leadSource: 'AFC' as const };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    if (existingPersonId) expect(client.resolveCustomer).not.toHaveBeenCalled();
+    else expect(client.resolveCustomer).toHaveBeenCalledWith(expect.objectContaining({ leadSource: 'AFC' }));
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.not.objectContaining({ leadSource: 'AFC' }));
+  });
+  it('retries only the separate consultant note after a definitive failure', async () => {
+    const repository = createRepository();
+    const note = { key: 'consultant', label: 'Mortgage consultant', body: 'Consultant contact details' };
+    const addNote = jest.fn()
+      .mockResolvedValueOnce({ created: true })
+      .mockRejectedValueOnce(new MockFubOperationError('definitive', 'rejected', 'Note rejected'))
+      .mockResolvedValueOnce({ created: true });
+    const client = successfulClient({ addNote });
+    const input = { ...approval, mortgageConsultantNote: note, assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'] };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('partial_failure');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect(addNote.mock.calls.map(([call]) => call.note.key)).toEqual([approval.note.key, note.key, note.key]);
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'] }));
+    expect(addNote.mock.calls[1][0].operationKey).toBe(addNote.mock.calls[2][0].operationKey);
+    expect(addNote.mock.calls[0][0].operationKey).not.toBe(addNote.mock.calls[1][0].operationKey);
+  });
+
+  it('blocks resending either note when the consultant note outcome is uncertain', async () => {
+    const repository = createRepository();
+    const addNote = jest.fn().mockResolvedValueOnce({ created: true })
+      .mockRejectedValueOnce(new MockFubOperationError('ambiguous', 'timeout', 'Unknown note result'));
+    const client = successfulClient({ addNote });
+    const input = { ...approval, mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' } };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect(addNote).toHaveBeenCalledTimes(2);
+  });
+  it('includes the OOS tag in the journaled assignment and does not repeat it on retry', async () => {
+    const repository = createRepository();
+    const client = successfulClient();
+    const input = { ...approval, tags: ['OOS Referral'] };
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ fubUserId: approval.fubUserId, tags: ['OOS Referral'] }));
+    expect(client.assignAgent).toHaveBeenCalledTimes(1);
+  });
+
   it('does not duplicate completed operations on repeated approval', async () => {
     const repository = createRepository();
     const client = successfulClient();

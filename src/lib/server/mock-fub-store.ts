@@ -182,6 +182,9 @@ function normalizePerson(doc: Record<string, any>): MockFubPersonState {
     phone: String(doc.phone ?? ''),
     assignedUserId:
       typeof doc.assignedUserId === 'number' ? doc.assignedUserId : null,
+    assignedLenderId: typeof doc.assignedLenderId === 'number' ? doc.assignedLenderId : null,
+    source: typeof doc.source === 'string' ? doc.source : undefined,
+    tags: Array.isArray(doc.tags) ? doc.tags.map(String) : [],
     fields:
       doc.fields && typeof doc.fields === 'object'
         ? Object.fromEntries(
@@ -194,6 +197,7 @@ function normalizePerson(doc: Record<string, any>): MockFubPersonState {
       key: String(note.key),
       label: String(note.label),
       body: String(note.body),
+      ...(typeof note.referralUrl === 'string' ? { referralUrl: note.referralUrl } : {}),
       createdAt: new Date(note.createdAt),
     })),
     operationKeys: Array.isArray(doc.operationKeys)
@@ -262,8 +266,8 @@ export function createMongooseMockFubPersonRepository(): MockFubPersonRepository
         doc = await MockFubPerson.findOneAndUpdate(
           filter,
           {
-            $set: { assignedUserId: person.assignedUserId },
-            $addToSet: { operationKeys: operationKey },
+            $set: { assignedUserId: person.assignedUserId, assignedLenderId: person.assignedLenderId },
+            $addToSet: { operationKeys: operationKey, tags: { $each: person.tags ?? [] } },
           },
           { new: true },
         ).lean<Record<string, any> | null>();

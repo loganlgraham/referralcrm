@@ -10,6 +10,9 @@ export type MockFubPersonState = {
   email: string;
   phone: string;
   assignedUserId: number | null;
+  assignedLenderId?: number | null;
+  source?: string;
+  tags?: string[];
   fields: Record<string, string>;
   notes: Array<MockFubNoteInput & { createdAt: Date }>;
   operationKeys: string[];
@@ -79,7 +82,7 @@ export function createMockFubClient(input: {
         operation.referralId,
       );
       if (existing) {
-        return { personId: existing.personId, created: false };
+        return { personId: existing.personId, created: false, source: existing.source };
       }
 
       await notify(
@@ -98,6 +101,7 @@ export function createMockFubClient(input: {
         email: operation.customer.email,
         phone: operation.customer.phone,
         assignedUserId: null,
+        source: operation.leadSource ?? 'Referrio',
         fields: {},
         notes: [],
         operationKeys: [operation.operationKey],
@@ -110,6 +114,7 @@ export function createMockFubClient(input: {
       );
       return {
         personId: created.personId,
+        source: created.source,
         created: created.personId === personId,
       };
     },
@@ -120,19 +125,26 @@ export function createMockFubClient(input: {
         input.fixtureRunId,
         operation.personId,
       );
+      if (operation.preserveExistingAssignment && person.assignedUserId && person.assignedUserId > 0) {
+        return { previousUserId: person.assignedUserId, assignedUserId: person.assignedUserId, assignmentPreserved: true };
+      }
       if (hasOperation(person, operation.operationKey)) {
         return {
           previousUserId: person.assignedUserId,
           assignedUserId: person.assignedUserId ?? operation.fubUserId,
+          tags: person.tags ?? [],
+          assignedLenderId: person.assignedLenderId,
         };
       }
       await notify(input.behavior, 'assign_agent', 'before', operation.operationKey);
       const previousUserId = person.assignedUserId;
       person.assignedUserId = operation.fubUserId;
+      if (operation.assignedLenderId) person.assignedLenderId = operation.assignedLenderId;
+      person.tags = Array.from(new Set([...(person.tags ?? []), ...(operation.tags ?? [])]));
       person.operationKeys.push(operation.operationKey);
       await input.repository.save(person);
       await notify(input.behavior, 'assign_agent', 'after', operation.operationKey);
-      return { previousUserId, assignedUserId: operation.fubUserId };
+      return { previousUserId, assignedUserId: operation.fubUserId, tags: person.tags, assignedLenderId: person.assignedLenderId };
     },
 
     async populateFields(operation) {

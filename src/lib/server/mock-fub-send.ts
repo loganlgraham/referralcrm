@@ -1,6 +1,8 @@
 import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
-import { createLiveFubClient, liveFubEnabled, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
+import { createLiveFubClient, getFubAgentChoices, liveFubEnabled, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
 import { createHash } from 'node:crypto';
+import { buildFubReengagementNote, buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
+import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 
 import { Types } from 'mongoose';
 import type { Session } from 'next-auth';
@@ -15,6 +17,11 @@ import { createMockFubClient, type MockFubBehavior } from '@/lib/fub/mock-fub-cl
 import {
   buildFubIntakeFields,
   buildFubIntakeSummary,
+  AHA_OOS_FUB_ASSIGNEE,
+  AHA_OOS_FUB_TAG,
+  AFC_LEAD_FUB_TAG,
+  AFC_FUB_LENDER_ID,
+  resolveOosFubMapping,
   resolveVerifiedAgentMapping,
 } from '@/lib/fub/fub-send-policy';
 import {
@@ -42,6 +49,7 @@ export type MockFubMappingState = 'ready' | 'missing' | 'ambiguous';
 export type MockFubApprovalPreview = {
   customerName: string;
   selectedAgentName: string;
+  fubAssigneeName?: string;
   selectionSource: 'auto' | 'manual';
   mappingState: MockFubMappingState;
   existingPersonId: number | null;
@@ -57,7 +65,6 @@ type MockFubServiceError = {
     | 'not_admin'
     | 'not_found'
     | 'not_aha'
-    | 'aha_oos'
     | 'agent_missing'
     | 'mapping_missing'
     | 'mapping_ambiguous'
@@ -85,12 +92,18 @@ type LoadedApproval = {
   };
   selectedAgentId: string;
   selectedAgentName: string;
+  fubAssigneeName: string;
+  tags: string[];
   selectionSource: 'auto' | 'manual';
   fubUserId: number | null;
   mappingState: MockFubMappingState;
   existingPersonId: number | null;
   status: string;
   intakeFields: Record<string, string>;
+  leadSource?: 'AFC';
+  mortgageConsultantNote: MockFubNoteInput | null;
+  allowReengagement: boolean;
+  reengagementNote: MockFubNoteInput | null;
   inboundMessageId?: string;
 };
 
@@ -151,17 +164,14 @@ async function loadApproval(
     .select(
       'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
     )
-    .populate('lender', 'name')
+    .populate('lender', 'name email phone')
     .populate('assignedAgent buySideAgent sellSideAgent', 'name ahaDesignation')
     .lean<Record<string, any> | null>();
   if (!referral || referral.deletedAt) {
     return serviceError(404, 'not_found', 'Referral not found.');
   }
   const route = referralWorkflowRoute(referral);
-  if (route === 'AHA_OOS') {
-    return serviceError(400, 'aha_oos', 'This referral follows the AHA out-of-state path.');
-  }
-  if (route !== 'AHA') {
+  if (!route) {
     return serviceError(400, 'not_aha', 'This referral has no AHA handoff.');
   }
   const selectedAgent = routingAgent(referral);
@@ -170,7 +180,7 @@ async function loadApproval(
     return serviceError(409, 'agent_missing', 'Select an agent before sending to FUB.');
   }
 
-  const links = await IntelligenceAgentLink.find({
+  const links = route === 'AHA_OOS' ? [] : await IntelligenceAgentLink.find({
     organization: 'AHA',
     fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
   })
@@ -185,7 +195,9 @@ async function loadApproval(
         }>;
       }>
     >();
-  const mapping = resolveVerifiedAgentMapping(
+  const mapping = route === 'AHA_OOS'
+    ? resolveOosFubMapping(liveFubEnabled() ? await getFubAgentChoices() : [])
+    : resolveVerifiedAgentMapping(
     links.map((link) => {
       const latestAudit = link.audit?.at(-1);
       return {
@@ -222,6 +234,13 @@ async function loadApproval(
     },
     selectedAgentId,
     selectedAgentName: populatedName(selectedAgent),
+    fubAssigneeName: route === 'AHA_OOS' ? AHA_OOS_FUB_ASSIGNEE : populatedName(selectedAgent),
+    tags: route === 'AHA_OOS' ? [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG] : [AFC_LEAD_FUB_TAG],
+    leadSource: route === 'AHA' && selectedAgent && typeof selectedAgent === 'object'
+      && 'ahaDesignation' in selectedAgent && selectedAgent.ahaDesignation === 'AHA' ? 'AFC' : undefined,
+    mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source),
+    allowReengagement: route === 'AHA',
+    reengagementNote: buildFubReengagementNote(referralId, String(borrower.firstName || '').trim() || String(borrower.name || '').trim().split(/\s+/)[0], referral.lender, referral.source),
     selectionSource: referral.agentSelectionSource === 'manual' ? 'manual' : 'auto',
     fubUserId: mapping.state === 'ready' ? mapping.fubUserId : null,
     mappingState: mapping.state,
@@ -258,6 +277,7 @@ function publicPreview(loaded: LoadedApproval): MockFubApprovalPreview {
   return {
     customerName: loaded.customer.name,
     selectedAgentName: loaded.selectedAgentName,
+    fubAssigneeName: loaded.fubAssigneeName,
     selectionSource: loaded.selectionSource,
     mappingState: loaded.mappingState,
     existingPersonId: loaded.existingPersonId,
@@ -275,6 +295,8 @@ function approvalFingerprint(loaded: LoadedApproval): string {
         customerPhone: loaded.customer.phone,
         selectedAgentId: loaded.selectedAgentId,
         fubUserId: loaded.fubUserId,
+        tags: loaded.tags,
+        leadSource: loaded.leadSource,
         existingPersonId: loaded.existingPersonId,
       }),
     )
@@ -378,14 +400,14 @@ export async function approveMockFubSend(input: {
     return serviceError(
       409,
       'mapping_ambiguous',
-      'The selected agent mapping is ambiguous and must be corrected.',
+      `The Follow Up Boss account for ${loaded.fubAssigneeName} is ambiguous and must be corrected.`,
     );
   }
   if (loaded.mappingState === 'missing' || loaded.fubUserId === null) {
     return serviceError(
       409,
       'mapping_missing',
-      'The selected agent needs a verified FUB user mapping.',
+      `A verified Follow Up Boss account for ${loaded.fubAssigneeName} is required.`,
     );
   }
   const live = liveFubEnabled();
@@ -427,22 +449,32 @@ export async function approveMockFubSend(input: {
     selectionSource: loaded.selectionSource,
     fields: loaded.intakeFields,
   });
-  if (live && loaded.inboundMessageId) {
-    try {
-      const intake = await readIntakeForHandoff(loaded.inboundMessageId);
-      loaded.intakeFields = { ...intake.fields, ...loaded.intakeFields };
-      note.label = 'Original Referrio intake email';
-      note.body = intake.note;
-    } catch {
-      return serviceError(503, 'fixture_unavailable', 'The original intake email could not be retrieved. Retry after it is available.');
-    }
-  }
   const repository = createMongooseMockFubAttemptRepository(live);
   const baseClient = live ? createLiveFubClient(loaded.fubUserId) : createMockFubClient({
     fixtureRunId,
     repository: createMongooseMockFubPersonRepository(),
     behavior: fixtureBehavior(loaded.referralId),
   });
+  // Load the original email only for a normal handoff; reengagement sends one note.
+  let intakePromise: ReturnType<typeof readIntakeForHandoff> | undefined;
+  const originalIntake = () => {
+    if (!live || !loaded.inboundMessageId) return null;
+    intakePromise ??= readIntakeForHandoff(loaded.inboundMessageId).catch(() => {
+      throw new MockFubOperationError('definitive', 'intake_unavailable', 'The original intake email could not be retrieved. Retry after it is available.', 503);
+    });
+    return intakePromise;
+  };
+  const client = {
+    ...baseClient,
+    populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
+      const intake = await originalIntake();
+      return baseClient.populateFields({ ...operation, fields: intake ? { ...intake.fields, ...operation.fields } : operation.fields });
+    },
+    addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
+      const intake = operation.note.key === note.key ? await originalIntake() : null;
+      return baseClient.addNote({ ...operation, note: intake ? { ...operation.note, label: 'Original Referrio intake email', body: intake.note } : operation.note });
+    },
+  };
   let result: MockFubApprovalResult;
   try {
     result = await runMockFubApproval(
@@ -456,11 +488,17 @@ export async function approveMockFubSend(input: {
         selectedAgentName: loaded.selectedAgentName,
         selectionSource: loaded.selectionSource,
         fubUserId: loaded.fubUserId,
+        tags: loaded.tags,
         existingPersonId: loaded.existingPersonId,
         intakeFields: loaded.intakeFields,
+        leadSource: loaded.leadSource,
+        assignedLenderId: AFC_FUB_LENDER_ID,
+        mortgageConsultantNote: loaded.mortgageConsultantNote,
+        allowReengagement: loaded.allowReengagement,
+        reengagementNote: loaded.reengagementNote,
         note,
       },
-      { repository, client: baseClient },
+      { repository, client },
     );
   } catch (error) {
     if (error instanceof MockFubApprovalContextMismatchError) {
@@ -518,12 +556,14 @@ export async function sendOnPair(referralId: string, session: Session, expectedA
     const preview = await readMockFubApprovalPreview(input);
     if (!preview.ok) return { sent: false, message: 'Paired saved. ' + preview.message };
     if (preview.preview.mappingState !== 'ready') {
-      return { sent: false, message: 'Paired saved. Confirm the assigned agent’s Follow Up Boss link, then retry the send.' };
+      return { sent: false, message: `Paired saved. Confirm the Follow Up Boss account for ${preview.preview.fubAssigneeName ?? preview.preview.selectedAgentName}, then retry the send.` };
     }
     const send = await approveMockFubSend({ ...input, expectedAgentId, approvalKey: preview.preview.approvalKey });
     if (!send.ok) return { sent: false, message: 'Paired saved. ' + send.message };
     const { status, steps } = send.result;
-    if (status === 'success') return { sent: true, message: 'Paired and sent to Follow Up Boss.' };
+    if (status === 'success') return { sent: true, message: steps.some(step => step.name === 'assign_agent' && step.result?.assignmentPreserved === true)
+      ? 'Reengagement note added in Follow Up Boss. The current agent was kept.'
+      : 'Paired and sent to Follow Up Boss.' };
     const failed = steps.find(step => step.errorMessage);
     return { sent: false, message: 'Paired saved. ' + (failed?.errorMessage ?? 'Check the Follow Up Boss handoff on the referral.') };
   } catch (error) {

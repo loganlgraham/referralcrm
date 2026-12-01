@@ -1,12 +1,15 @@
 'use client';
 
+import Link from 'next/link';
+
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { Contact } from '@/components/referrals/contact-assignment';
 import { toast } from 'sonner';
 import { buttonClasses } from '@/components/ui/button';
 import { metaPillClasses, railCardClasses, railTitleClasses, railTextButtonClasses } from '@/components/referrals/referral-rail';
-import { AGENT_RECOMMENDATION_POLICY, DRAFT_WORKLOAD_STAGE_WEIGHTS, type AgentRecommendation, type EvidenceStrength } from '@/lib/recommendations/agent-policy';
+import { AGENT_RECOMMENDATION_POLICY, DRAFT_WORKLOAD_STAGE_WEIGHTS } from '@/lib/recommendations/agent-policy-config';
+import type { AgentRecommendation, EvidenceStrength } from '@/lib/recommendations/agent-policy';
 import type { AgentRecommendationResponse, RecommendationFubState } from '@/lib/recommendations/agent-recommendation-response';
 
 const REFRESH_DELAY_MS = 250;
@@ -167,7 +170,7 @@ export function AgentRecommendationPanel({
                 <div className="min-w-0">
                   <div className="grid min-w-0 gap-2">
                     <div className="flex flex-wrap items-center gap-2">
-                      <p className="break-words text-base font-semibold text-foreground">{top.name}</p>
+                      <Link href={`/agents/${top.agentId}`} target="_blank" rel="noopener noreferrer" className="break-words text-base font-semibold text-foreground underline-offset-4 hover:text-primary hover:underline">{top.name}</Link>
                       <EvidenceBadge strength={top.evidenceStrength} />
                     </div>
                     <button
@@ -193,7 +196,7 @@ export function AgentRecommendationPanel({
                         <li key={entry.agentId}>
                           <details className="group">
                             <summary className="flex cursor-pointer list-none items-center justify-between gap-2 rounded-sm py-2 font-medium text-foreground hover:text-primary focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary [&::-webkit-details-marker]:hidden">
-                              <span className="min-w-0 break-words">{entry.name}</span>
+                              <Link href={`/agents/${entry.agentId}`} target="_blank" rel="noopener noreferrer" className="min-w-0 break-words underline-offset-4 hover:underline" onClick={(event) => event.stopPropagation()}>{entry.name}</Link>
                               <ChevronDown aria-hidden="true" className="h-4 w-4 shrink-0 text-foreground-muted transition-transform group-open:rotate-180 motion-reduce:transition-none" />
                             </summary>
                             <div className="pb-3">
@@ -218,7 +221,7 @@ export function AgentRecommendationPanel({
                   <div className="rounded-md border border-dashed border-border px-3 py-2" role="status">
                     <p className="font-semibold">Preview selection — not assigned.</p>
                     <div className="mt-1 flex flex-wrap items-center gap-2">
-                      <span className="break-words">{overrideAgent.name}</span>
+                      <Link href={`/agents/${overrideAgent.agentId}`} target="_blank" rel="noopener noreferrer" className="break-words underline-offset-4 hover:text-primary hover:underline">{overrideAgent.name}</Link>
                       <EvidenceBadge strength={overrideAgent.evidenceStrength} />
                       <button className={`${railTextButtonClasses} ml-auto`} type="button" onClick={() => setOverride(null)}>Clear</button>
                     </div>
@@ -295,7 +298,7 @@ function emptyMessage(state: Exclude<AgentRecommendationResponse['state'], 'read
     case 'needs_zip':
       return 'Add a ZIP to see out-of-state suggestions.';
     case 'no_candidates':
-      return `No active agents in this bucket cover these ZIPs or anywhere within ${AGENT_RECOMMENDATION_POLICY.nearbyZipMiles} miles.`;
+      return 'No eligible agents match this referral. Out-of-state agents need a recorded destination-state license and a matching closed-deal or coverage ZIP.';
     case 'denied':
     case 'not_applicable':
       return '';
@@ -361,7 +364,7 @@ function comparisonScope(body: AgentRecommendationResponse, windowStart: string)
   const area = body.inputs.zips.length === 0
     ? ''
     : body.inputs.radiusMiles !== null
-      ? ` covering an area within ${body.inputs.radiusMiles} miles of ${body.inputs.zips.join(', ')}`
+      ? ` licensed in the destination state with closed-deal or coverage ZIPs within ${body.inputs.radiusMiles} miles of ${body.inputs.zips.join(', ')}`
       : '';
   return `Compared ${body.totals.eligible} eligible ${pool} agents${area}, using referrals since ${windowStart}${body.inputs.mcName ? `. MC: ${body.inputs.mcName}` : ''}.`;
 }
@@ -378,6 +381,11 @@ function CalculationDetails({ body, shown }: { body: AgentRecommendationResponse
           {`Weights: MC success ${percent(weights.mc)}, overall close rate ${percent(weights.overall)}, contract rate ${percent(weights.contract)}, active workload ${percent(weights.workload)}, ZIP success ${percent(weights.zip)}, financed with AFC ${percent(weights.usedAfc)}. Each part is scored 0–100, where the group average is 50.`}
         </p>
         <p className="break-words">{comparisonScope(body, windowStart)}</p>
+        <p className="break-words">
+          {body.inputs.bucket === 'AHA_OOS'
+            ? 'Exact closed-deal ZIP matches come first, then exact coverage, nearby closed deals, and nearby coverage. The other pairing criteria rank agents within each group.'
+            : 'Looking-in ZIPs do not affect AHA suggestions. Adam Pippin and Kristen Truong are excluded.'}
+        </p>
         <div className="max-w-full overflow-x-auto">
           <table className="w-full min-w-[300px] text-left text-xs">
             <thead>
@@ -395,7 +403,7 @@ function CalculationDetails({ body, shown }: { body: AgentRecommendationResponse
             <tbody>
               {shown.map((entry) => (
                 <tr key={entry.agentId} className="border-t border-border align-top">
-                  <td className="break-words py-1 pr-2">{entry.name}</td>
+                  <td className="break-words py-1 pr-2"><Link href={`/agents/${entry.agentId}`} target="_blank" rel="noopener noreferrer" className="underline-offset-4 hover:text-primary hover:underline">{entry.name}</Link></td>
                   <td className="py-1 pr-2">{entry.factors.mc.applicable ? record(entry.factors.mc.successes, entry.factors.mc.trials) : 'No MC'}</td>
                   <td className="py-1 pr-2">{record(entry.factors.overall.successes, entry.factors.overall.trials)}</td>
                   <td className="py-1 pr-2">{contractRecord(entry)}</td>
@@ -432,8 +440,8 @@ function CalculationDetails({ body, shown }: { body: AgentRecommendationResponse
           <li>AFC financing counts only answers given on the closing form. Older closings and defaulted answers are unknown and left out.</li>
           <li>A closing or contract goes to the agent on the deal record. Agents who were reassigned away do not get the result.</li>
           {body.inputs.bucket === 'AHA'
-            ? <li>Local AHA agents rarely list ZIP coverage, so coverage is not required for them.</li>
-            : <li>{`Out-of-state agents must cover a ZIP within ${AGENT_RECOMMENDATION_POLICY.nearbyZipMiles} miles. ZIP success uses only past referrals in these exact ZIPs.`}</li>}
+            ? <li>AHA suggestions use the entire active AHA pool, except Adam Pippin and Kristen Truong. ZIP success is neutral for everyone.</li>
+            : <li>{`Out-of-state agents need a recorded license in the destination state and a closed deal or coverage within ${AGENT_RECOMMENDATION_POLICY.nearbyZipMiles} miles. ZIP success uses only past referrals with documented deal ZIPs matching these exact ZIPs.`}</li>}
         </ul>
       </div>
     </details>
