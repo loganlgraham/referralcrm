@@ -2,7 +2,6 @@
 
 import {
   isCachedConnectionFresh,
-  lazyThenable,
   MONGO_PING_TIMEOUT_MS,
   MONGO_POOL_OPTIONS,
   MONGO_STALE_AFTER_MS,
@@ -81,14 +80,4 @@ describe('mongo connection helpers', () => {
     await expect(raceWithTimeout(never, 20, 'timed out')).rejects.toThrow('timed out');
   });
 
-  it('does not run a lazy thenable until it is awaited', async () => {
-    let ran = 0;
-    const deferred = lazyThenable(async () => {
-      ran += 1;
-      return 42;
-    });
-    expect(ran).toBe(0);
-    await expect(deferred).resolves.toBe(42);
-    expect(ran).toBe(1);
-  });
 });

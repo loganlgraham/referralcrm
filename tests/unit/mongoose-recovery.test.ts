@@ -15,7 +15,7 @@ jest.mock('mongoose', () => {
   };
   return { __esModule: true, default: {
     connection,
-    ConnectionStates: { disconnected: 0, connected: 1, connecting: 2 },
+    ConnectionStates: { disconnected: 0, connected: 1, connecting: 2, disconnecting: 3 },
     connect: jest.fn(),
     disconnect: jest.fn(),
   } };
@@ -140,6 +140,29 @@ it('lets the existing driver recover a transient disconnect without replacing it
   expect(command).toHaveBeenCalledTimes(1);
   expect(connect).toHaveBeenCalledTimes(1);
   expect(disconnect).not.toHaveBeenCalled();
+});
+
+it('retains a client whose ping succeeds before its first heartbeat after suspension', async () => {
+  await connectMongo();
+  cache.lastSuccessfulOpAt = 0;
+  const actualMongoose = jest.requireActual<typeof import('mongoose')>('mongoose');
+  const suspended = new actualMongoose.Connection(actualMongoose);
+  Object.assign(suspended, {
+    _readyState: 1,
+    _lastHeartbeatAt: Date.now() - 60_000,
+    client: { topology: { s: { description: { type: 'ReplicaSetWithPrimary', heartbeatFrequencyMS: 10_000 } } } },
+  });
+  const descriptor = Object.getOwnPropertyDescriptor(mongoose.connection, 'readyState')!;
+  Object.defineProperty(mongoose.connection, 'readyState', { configurable: true, get: () => suspended.readyState });
+  try {
+    expect(suspended.readyState).toBe(0);
+    await expect(connectMongo()).resolves.toBe(mongoose);
+    expect(command).toHaveBeenCalledWith({ ping: 1 });
+    expect(disconnect).not.toHaveBeenCalled();
+    expect(connect).toHaveBeenCalledTimes(1);
+  } finally {
+    Object.defineProperty(mongoose.connection, 'readyState', descriptor);
+  }
 });
 
 it('keeps recovery owned when a close event arrives during retry backoff', async () => {

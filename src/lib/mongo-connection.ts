@@ -58,21 +58,6 @@ export async function raceWithTimeout<T>(
   }
 }
 
-/**
- * A Promise-like that does not run `factory` until something actually awaits it.
- * Used so NextAuth's adapter does not open Mongo at module load.
- */
-export function lazyThenable<T>(factory: () => Promise<T>): Promise<T> {
-  return {
-    then(
-      onFulfilled?: ((value: T) => unknown) | null,
-      onRejected?: ((reason: unknown) => unknown) | null
-    ) {
-      return factory().then(onFulfilled, onRejected);
-    },
-  } as Promise<T>;
-}
-
 function errorRecord(value: unknown): Record<string, unknown> {
   return value !== null && typeof value === 'object' ? value as Record<string, unknown> : {};
 }

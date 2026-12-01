@@ -21,11 +21,11 @@ jest.mock('next-auth/providers/email', () => ({
   default: jest.fn(() => ({ id: 'email' }))
 }));
 
-jest.mock('@next-auth/mongodb-adapter', () => ({
+jest.mock('@auth/mongodb-adapter', () => ({
   MongoDBAdapter: jest.fn(() => ({ name: 'mock-adapter' }))
 }));
 
-const { MongoDBAdapter } = require('@next-auth/mongodb-adapter') as {
+const { MongoDBAdapter } = require('@auth/mongodb-adapter') as {
   MongoDBAdapter: jest.Mock;
 };
 const { connectMongo } = require('@/lib/mongoose') as {
@@ -146,13 +146,14 @@ describe('Auth config last login persistence', () => {
     expect(mockedRecordAgentLoginEvent).not.toHaveBeenCalled();
   });
 
-  it('defers adapter Mongo connect until the client promise is used', async () => {
-    const adapterArg = MongoDBAdapter.mock.calls[0]?.[0] as Promise<unknown> | undefined;
+  it('resolves the current shared client each time the adapter requests it', async () => {
+    const adapterArg = MongoDBAdapter.mock.calls[0]?.[0] as (() => Promise<unknown>) | undefined;
     expect(adapterArg).toBeDefined();
-    expect(typeof adapterArg?.then).toBe('function');
+    expect(typeof adapterArg).toBe('function');
 
     mockedConnectMongo.mockClear();
-    await adapterArg;
-    expect(mockedConnectMongo).toHaveBeenCalled();
+    await adapterArg!();
+    await adapterArg!();
+    expect(mockedConnectMongo).toHaveBeenCalledTimes(2);
   });
 });
