@@ -79,7 +79,7 @@ describe('operational dashboard report sections', () => {
       { label: 'View referral', url: `https://referrio.app/referrals/${referralId}` }
     ]);
     expect(section.rows[2].description).toContain('Payment Sent');
-    expect(section.windowLabel).toContain('Closed at least 7 days ago · $50 or more unpaid');
+    expect(section.windowLabel).toContain('Closed at least 7 days ago · Any unpaid balance');
     expect(referralFind).toHaveBeenCalledWith(expect.objectContaining({ deletedAt: null }));
   });
 
@@ -103,21 +103,24 @@ describe('operational dashboard report sections', () => {
     ]));
     const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now });
     expect(section.rows).toEqual([]);
-    expect(section.emptyMessage).toBe('No unpaid balances of $50 or more on deals closed at least 7 days ago.');
+    expect(section.emptyMessage).toBe('No unpaid referral fees on deals closed at least 7 days ago.');
   });
 
-  it('includes exactly seven calendar days and $50 remaining while excluding either threshold below the minimum', async () => {
-    const atBothThresholds = payment({ expectedAmountCents: 15_000, receivedAmountCents: 10_000 });
+  it('includes any positive balance after seven calendar days while excluding zero, fully paid, and recent deals', async () => {
+    const oneCentRemaining = payment({ status: 'paid', expectedAmountCents: 15_000, receivedAmountCents: 14_999 });
     const onlySixDays = payment({ closingDate: '2026-11-24T00:00:00Z', expectedAmountCents: 5_000 });
-    const belowBalance = payment({ expectedAmountCents: 15_000, receivedAmountCents: 10_001 });
-    paymentFind.mockReturnValue(query([atBothThresholds, onlySixDays, belowBalance]));
+    const belowOldMinimum = payment({ expectedAmountCents: 15_000, receivedAmountCents: 10_001 });
+    const fullyPaid = payment({ status: 'paid', expectedAmountCents: 15_000, receivedAmountCents: 15_000 });
+    const zeroFee = payment({ expectedAmountCents: 0 });
+    paymentFind.mockReturnValue(query([oneCentRemaining, onlySixDays, belowOldMinimum, fullyPaid, zeroFee]));
 
     const [section] = await buildOperationalReportSections({ metrics: ['overduePayments'], now });
-    expect(section.rows).toHaveLength(2);
-    expect(section.rows[0]).toEqual({ label: '1 deal with unpaid fees', value: '$50 outstanding' });
-    expect(section.rows[1].value).toBe('$50 outstanding');
+    expect(section.rows).toHaveLength(3);
+    expect(section.rows[0]).toEqual({ label: '2 deals with unpaid fees', value: '$50 outstanding' });
+    expect(section.rows[1].value).toBe('$0.01 outstanding');
+    expect(section.rows[2].value).toBe('$49.99 outstanding');
     expect(section.rows[1].description).toContain('7 days since closing');
-    expect(section.rows[1].links?.[0].url).toContain(`#deal-${atBothThresholds._id}`);
+    expect(section.rows[1].links?.[0].url).toContain(`#deal-${oneCentRemaining._id}`);
   });
 
   it('counts the overdue age by Mountain calendar days across the spring DST change', async () => {

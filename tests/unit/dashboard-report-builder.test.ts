@@ -633,4 +633,82 @@ describe('buildDashboardReport', () => {
     }
   });
 
+
+  it('shows loss reasons from the same canonical funnel cohort while preserving terminal totals', async () => {
+    mockDashboardResponse({ main: { funnel: {
+      stages: [{ status: 'New Lead', count: 8 }],
+      terminal: { lostTotal: 3, terminatedTotal: 1, lostReasons: [
+        { label: 'No longer buying', count: 2 }, { label: 'Unresponsive', count: 1 }, { label: 'Unused', count: 0 }
+      ] }
+    } } });
+    const report = await buildDashboardReport({
+      reportName: 'Loss reasons', reportTimeframe: 'Year to date', metrics: ['funnel'], network: 'AHA_OOS',
+      metricSettings: { funnel: { timeframe: 'Last quarter' } },
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections[0].rows).toEqual([
+      { label: 'New Lead', value: '8' },
+      { label: 'Lost (total)', value: '3' },
+      { label: 'Lost reason: No longer buying', value: '2 referrals' },
+      { label: 'Lost reason: Unresponsive', value: '1 referral' },
+      { label: 'Terminated (total)', value: '1' }
+    ]);
+    const fetchMock = global.fetch as unknown as jest.Mock;
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('network')).toBe('AHA_OOS');
+    expect(report.sections[0].windowLabel).toContain('Last quarter');
+    expect(referralFindMock).not.toHaveBeenCalled();
+    for (const output of [report.html, report.text, report.csv]) {
+      expect(output).toContain('Lost reason: No longer buying');
+      expect(output).toContain('Lost reason: Unresponsive');
+      expect(output).not.toContain('Unused');
+    }
+  });
+
+  it('shows termination reasons, deal details and unrecorded reasons without changing canonical totals', async () => {
+    mockDashboardResponse({ main: { terminatedDeals: {
+      totalDeals: 3,
+      totalLostReferralFeeCents: 90_000,
+      breakdown: [{ label: 'Inspection', value: 1 }, { label: 'Financing', value: 1 }],
+      deals: [
+        { id: 'deal-1', referralId: 'referral-1', borrowerName: 'Jamie Buyer', reasonLabel: 'Financing', lostReferralFeeCents: 60_000 },
+        { id: 'deal-2', referralId: 'referral-2', borrowerName: '<Client & Co>', reasonLabel: 'Inspection', lostReferralFeeCents: 30_000 },
+        { id: 'deal-3', referralId: 'referral-3', borrowerName: 'Pat Buyer', reasonLabel: 'Unknown', lostReferralFeeCents: 0 }
+      ]
+    } } });
+    const report = await buildDashboardReport({
+      reportName: 'Terminations', reportTimeframe: 'Last week', metrics: ['termination'], network: 'AHA',
+      origin: 'http://localhost:3000', auth: { kind: 'cookie', cookie: '' }
+    });
+    const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
+    expect(rows['Terminated deals (total)']).toBe('3');
+    expect(rows['Lost referral fees (total)']).toBe('$900');
+    expect(rows['Termination reason: Inspection']).toBe('1 deal');
+    expect(rows['Termination reason: Financing']).toBe('1 deal');
+    expect(rows['Termination reason: Reason not recorded']).toBe('1 deal');
+    expect(rows['Deal: Jamie Buyer']).toBe('Financing');
+    expect(rows['Deal: Pat Buyer']).toBe('Reason not recorded');
+    expect(report.html).toContain('&lt;Client &amp; Co&gt;');
+    expect(report.html).not.toContain('<Client & Co>');
+    expect(paymentFindMock).not.toHaveBeenCalled();
+    for (const output of [report.html, report.text, report.csv]) {
+      expect(output).toContain('Termination reason: Financing');
+      expect(output).toContain('Deal: Jamie Buyer');
+      expect(output).toContain('Lost referral fee: $600');
+      expect(output).toContain('https://referrio.app/referrals/referral-1#deal-deal-1');
+    }
+  });
+
+  it('keeps empty termination reports empty and handles missing reasons on older canonical payloads', async () => {
+    mockDashboardResponse({ main: { terminatedDeals: { totalDeals: 0, breakdown: [], totalLostReferralFeeCents: 0 }, funnel: { terminal: { lostTotal: 2, terminatedTotal: 0 } } } });
+    const report = await buildDashboardReport({
+      reportName: 'No terminations', reportTimeframe: 'This month', metrics: ['funnel', 'termination'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections[0].rows).toContainEqual({ label: 'Lost (total)', value: '2' });
+    expect(report.sections[0].rows.some((row) => row.label.startsWith('Lost reason:'))).toBe(false);
+    expect(report.sections[1].rows).toEqual([]);
+    expect(report.text).toContain('No terminated deals in this period.');
+  });
+
 });

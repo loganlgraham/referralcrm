@@ -97,7 +97,7 @@ type DashboardApiResponse = {
         dropOffPercent?: number | null;
         avgDaysInStage?: number | null;
       }[];
-      terminal?: { lostTotal?: number; terminatedTotal?: number };
+      terminal?: { lostTotal?: number; terminatedTotal?: number; lostReasons?: { label: string; count: number }[] };
     };
     revenueByState?: { label: string; value: number }[];
     trends?: {
@@ -107,6 +107,14 @@ type DashboardApiResponse = {
       breakdown?: { label: string; value: number; percentage?: number }[];
       totalDeals?: number;
       totalLostReferralFeeCents?: number;
+      deals?: {
+        id: string;
+        referralId?: string;
+        borrowerName?: string;
+        reasonKey?: string;
+        reasonLabel?: string;
+        lostReferralFeeCents?: number;
+      }[];
     };
   };
 };
@@ -536,6 +544,11 @@ function closeRateRow(label: string, summary: DashboardSummary, explain = false)
   };
 }
 
+function describeTerminationReason(reason: string | undefined): string {
+  const label = reason?.trim();
+  return !label || label.toLowerCase() === 'unknown' ? 'Reason not recorded' : label;
+}
+
 function buildSections(args: {
   metrics: DashboardReportMetricId[];
   dashboard: DashboardApiResponse;
@@ -653,6 +666,9 @@ function buildSections(args: {
         });
         const terminalRows = [
           { label: 'Lost (total)', value: String(terminal.lostTotal ?? 0) },
+          ...(terminal.lostReasons ?? [])
+            .filter((reason) => reason.count > 0 && reason.label.trim())
+            .map((reason) => ({ label: `Lost reason: ${reason.label}`, value: `${reason.count} referral${reason.count === 1 ? '' : 's'}` })),
           { label: 'Terminated (total)', value: String(terminal.terminatedTotal ?? 0) }
         ];
         sections.push({
@@ -718,15 +734,42 @@ function buildSections(args: {
         break;
       }
       case 'termination': {
-        const breakdown = args.dashboard.main?.terminatedDeals?.breakdown ?? [];
-        const totalLost = args.dashboard.main?.terminatedDeals?.totalLostReferralFeeCents ?? 0;
-        const rows: ReportRow[] = breakdown.map((entry) => ({
-          label: entry.label,
-          value: `${entry.value} deal${entry.value === 1 ? '' : 's'}`
-        }));
-        if (totalLost > 0) {
-          rows.push({ label: 'Lost referral fees (total)', value: formatCents(totalLost) });
+        const terminated = args.dashboard.main?.terminatedDeals;
+        const breakdown = (terminated?.breakdown ?? []).filter((reason) => reason.value > 0 && reason.label.trim());
+        const deals = terminated?.deals ?? [];
+        const classifiedTotal = breakdown.reduce((sum, reason) => sum + reason.value, 0);
+        const totalDeals = terminated?.totalDeals ?? (deals.length || classifiedTotal);
+        const totalLost = terminated?.totalLostReferralFeeCents ?? 0;
+        const reasonCounts = new Map<string, number>();
+        for (const reason of breakdown) {
+          const label = describeTerminationReason(reason.label);
+          reasonCounts.set(label, (reasonCounts.get(label) ?? 0) + reason.value);
         }
+        if (totalDeals > classifiedTotal) {
+          reasonCounts.set('Reason not recorded', (reasonCounts.get('Reason not recorded') ?? 0) + totalDeals - classifiedTotal);
+        }
+        const rows: ReportRow[] = totalDeals > 0 ? [
+          { label: 'Terminated deals (total)', value: String(totalDeals) },
+          { label: 'Lost referral fees (total)', value: formatCents(totalLost) },
+          ...Array.from(reasonCounts, ([reason, count]) => ({
+            label: `Termination reason: ${reason}`,
+            value: `${count} deal${count === 1 ? '' : 's'}`
+          })),
+          ...deals.map((deal): ReportRow => {
+            const referralUrl = deal.referralId
+              ? `https://referrio.app/referrals/${encodeURIComponent(deal.referralId)}`
+              : null;
+            return {
+              label: `Deal: ${deal.borrowerName?.trim() || 'Unnamed client'}`,
+              value: describeTerminationReason(deal.reasonLabel),
+              description: `Lost referral fee: ${formatCents(deal.lostReferralFeeCents)}`,
+              ...(referralUrl ? { links: [
+                { label: 'View deal', url: `${referralUrl}#deal-${encodeURIComponent(deal.id)}` },
+                { label: 'View referral', url: referralUrl }
+              ] } : {})
+            };
+          })
+        ] : [];
         sections.push({
           id: 'termination',
           title: METRIC_LABEL_MAP.termination,

@@ -137,6 +137,7 @@ interface AggregatedPayment {
   agentAttribution?: 'AHA' | 'AHA_OOS' | 'OUTSIDE_AGENT' | null;
   referral: {
     _id: Types.ObjectId;
+    borrower?: { name?: string | null };
     createdAt: Date;
     referralDate?: Date | null;
     source: 'Lender' | 'MC';
@@ -843,7 +844,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         role: role ?? null
       },
       main: {
-        funnel: { stages: [], terminal: { lostTotal: 0, terminatedTotal: 0 } },
+        funnel: { stages: [], terminal: { lostTotal: 0, terminatedTotal: 0, lostReasons: [] } },
         periodOverPeriod: null,
         summary: {
           totalReferrals: 0,
@@ -1716,6 +1717,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const funnelInputs: FunnelReferralInput[] = filteredReferrals.map((referral) => ({
     _id: referral._id,
     status: referral.status as string | undefined,
+    lostReason: referral.lostReason ?? null,
     statusLastUpdated: referral.statusLastUpdated ?? null,
     createdAt: referral.createdAt ?? null,
     referralDate: referral.referralDate ?? null,
@@ -4345,6 +4347,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const terminatedDeals = terminatedWithinNetwork.map((payment) => ({
     id: payment._id.toString(),
+    referralId: payment.referral._id.toString(),
+    borrowerName: payment.referral.borrower?.name?.trim() || 'Unnamed client',
     reasonKey: payment.terminatedReason ?? 'unknown',
     reasonLabel: TERMINATED_REASON_LABELS[payment.terminatedReason ?? 'unknown'] ?? 'Unknown',
     lostReferralFeeCents: resolveTerminatedDealLostFeeCents(payment),

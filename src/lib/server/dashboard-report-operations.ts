@@ -15,7 +15,6 @@ const APP_ORIGIN = 'https://referrio.app';
 const ACTIVE_STATUSES: DealStatus[] = ['under_contract', 'past_inspection', 'past_appraisal', 'clear_to_close'];
 const CLOSED_STATUSES: DealStatus[] = ['closed', 'payment_sent', 'paid'];
 const OVERDUE_MIN_CALENDAR_DAYS = 7;
-const OVERDUE_MIN_BALANCE_CENTS = 5_000;
 
 type OperationalPayment = {
   _id: Types.ObjectId;
@@ -75,7 +74,10 @@ export function outstandingReferralFeeCents(payment: Pick<OperationalPayment,
 }
 
 function formatMoney(cents: number): string {
-  return `$${(cents / 100).toLocaleString('en-US', { maximumFractionDigits: 0 })}`;
+  return `$${(cents / 100).toLocaleString('en-US', {
+    minimumFractionDigits: cents % 100 === 0 ? 0 : 2,
+    maximumFractionDigits: 2
+  })}`;
 }
 
 function formatDay(day: string): string {
@@ -175,14 +177,14 @@ export async function buildOperationalReportSections({
       entry.referral.origin !== 'agent' &&
       entry.referral.endorser?.trim().toLowerCase() !== 'glenn beck' &&
       entry.designation !== 'AGIT' &&
-      outstandingReferralFeeCents(entry.payment) >= OVERDUE_MIN_BALANCE_CENTS
+      outstandingReferralFeeCents(entry.payment) > 0
     );
     const total = overdue.reduce((sum, entry) => sum + outstandingReferralFeeCents(entry.payment), 0);
     sections.push({
       id: 'overduePayments',
       title: 'Overdue referral fee payments',
-      windowLabel: `As of ${formatDay(today)} · Closed at least ${OVERDUE_MIN_CALENDAR_DAYS} days ago · ${formatMoney(OVERDUE_MIN_BALANCE_CENTS)} or more unpaid`,
-      emptyMessage: overdue.length === 0 ? `No unpaid balances of ${formatMoney(OVERDUE_MIN_BALANCE_CENTS)} or more on deals closed at least ${OVERDUE_MIN_CALENDAR_DAYS} days ago.` : undefined,
+      windowLabel: `As of ${formatDay(today)} · Closed at least ${OVERDUE_MIN_CALENDAR_DAYS} days ago · Any unpaid balance`,
+      emptyMessage: overdue.length === 0 ? `No unpaid referral fees on deals closed at least ${OVERDUE_MIN_CALENDAR_DAYS} days ago.` : undefined,
       rows: overdue.length === 0 ? [] : [
         { label: `${overdue.length} deal${overdue.length === 1 ? '' : 's'} with unpaid fees`, value: `${formatMoney(total)} outstanding` },
         ...overdue.map((entry): ReportRow => {

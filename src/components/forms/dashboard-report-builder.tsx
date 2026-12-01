@@ -57,16 +57,16 @@ const METRIC_DESCRIPTIONS: Record<DashboardReportMetricId, string> = {
   closeRate: 'Closed deals using the assigned agent compared with referrals received, by AHA OOS, AHA, and AGIT.',
   preApprovals: 'Transfers by mortgage consultant and referral channel: AHA, AHA OOS, AGIT.',
   contracts: 'Latest buyer contracts by channel and whether they used the assigned agent only, AFC only, or both. Unknown choices are listed separately.',
-  overduePayments: 'Deals closed at least 7 days ago with $50 or more unpaid, days since closing, and deal links.',
+  overduePayments: 'Deals closed at least 7 days ago with any unpaid balance, days since closing, and deal links.',
   upcomingClosings: 'Expected closings with agent designation and links to the deal and referral.',
   summary: 'Referral totals, close rate, contracts, and revenue in one overview.',
   revenue: 'Revenue over time for the period you choose.',
   deals: 'Closed deals, active pipeline, and contracts.',
-  funnel: 'Referral progression through each stage.',
+  funnel: 'Referral progression through each stage, with a breakdown of lost reasons.',
   attachRate: 'AFC and assigned-agent participation.',
   geography: 'Referral fee revenue by state.',
   network: 'Referral counts by AHA, AHA OOS, AGIT, and Unpaired.',
-  termination: 'Terminated deals and lost referral fees.'
+  termination: 'Terminated deals with termination reasons, lost referral fees, and deal links.'
 };
 
 const METRIC_NAMES = new Map(DASHBOARD_REPORT_METRICS.map((metric) => [metric.id, metric.label]));
