@@ -1,5 +1,6 @@
 import type { MockFubClient } from '@/lib/fub/mock-fub-orchestrator';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
+import { FUB_NEW_LEAD_AUDIT_PLAYBOOK, type FubEnrollment } from '@/lib/fub/automations';
 
 export type MockFubPersonState = {
   fixtureRunId: string;
@@ -15,6 +16,7 @@ export type MockFubPersonState = {
   tags?: string[];
   fields: Record<string, string>;
   notes: Array<MockFubNoteInput & { createdAt: Date }>;
+  automationEnrollments?: FubEnrollment[];
   operationKeys: string[];
 };
 
@@ -36,7 +38,8 @@ export type MockFubOperationName =
   | 'resolve_customer'
   | 'assign_agent'
   | 'populate_fields'
-  | 'add_note';
+  | 'add_note'
+  | 'start_automation';
 
 export type MockFubBehavior = (event: {
   operation: MockFubOperationName;
@@ -104,6 +107,7 @@ export function createMockFubClient(input: {
         source: operation.leadSource ?? 'Referrio',
         fields: {},
         notes: [],
+        automationEnrollments: [],
         operationKeys: [operation.operationKey],
       });
       await notify(
@@ -154,7 +158,7 @@ export function createMockFubClient(input: {
         operation.personId,
       );
       if (hasOperation(person, operation.operationKey)) {
-        return { populated: [], preserved: Object.keys(operation.fields) };
+        return { populated: [], preserved: Object.keys(operation.fields), ...(operation.tags ? { tags: person.tags ?? [] } : {}) };
       }
       await notify(
         input.behavior,
@@ -172,6 +176,7 @@ export function createMockFubClient(input: {
           populated.push(key);
         }
       }
+      if (operation.tags) person.tags = Array.from(new Set([...(person.tags ?? []), ...operation.tags]));
       person.operationKeys.push(operation.operationKey);
       await input.repository.save(person);
       await notify(
@@ -180,7 +185,7 @@ export function createMockFubClient(input: {
         'after',
         operation.operationKey,
       );
-      return { populated, preserved };
+      return { populated, preserved, ...(operation.tags ? { tags: person.tags ?? [] } : {}) };
     },
 
     async addNote(operation) {
@@ -201,6 +206,33 @@ export function createMockFubClient(input: {
       await input.repository.save(person);
       await notify(input.behavior, 'add_note', 'after', operation.operationKey);
       return { created: true };
+    },
+
+    async startAuditPlaybook(operation) {
+      const person = await requiredPerson(input.repository, input.fixtureRunId, operation.personId);
+      const existing = person.automationEnrollments?.find((enrollment) => enrollment.name === FUB_NEW_LEAD_AUDIT_PLAYBOOK);
+      if (existing) {
+        return { automationId: existing.automationId, enrollmentId: existing.id, name: existing.name, status: existing.status, alreadyStarted: true };
+      }
+      if (hasOperation(person, operation.operationKey)) {
+        throw new Error('Mock FUB playbook receipt has no matching enrollment.');
+      }
+      await notify(input.behavior, 'start_automation', 'before', operation.operationKey);
+      // Mock IDs are local fixture data and are never sent to the live FUB service.
+      const enrollment: FubEnrollment = { id: person.personId, automationId: 1, name: FUB_NEW_LEAD_AUDIT_PLAYBOOK, status: 'running' };
+      person.automationEnrollments = [...(person.automationEnrollments ?? []), enrollment];
+      person.operationKeys.push(operation.operationKey);
+      const saved = await input.repository.save(person);
+      const confirmed = saved.automationEnrollments?.find((entry) => entry.name === FUB_NEW_LEAD_AUDIT_PLAYBOOK);
+      if (!confirmed) throw new Error('Mock FUB playbook enrollment was not saved.');
+      await notify(input.behavior, 'start_automation', 'after', operation.operationKey);
+      return {
+        automationId: confirmed.automationId,
+        enrollmentId: confirmed.id,
+        name: confirmed.name,
+        status: confirmed.status,
+        alreadyStarted: !saved.operationKeys.includes(operation.operationKey),
+      };
     },
   };
 }

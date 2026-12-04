@@ -1,0 +1,80 @@
+/** @jest-environment node */
+import { buildReferralNotesSummary, summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
+
+const originalFetch = global.fetch;
+const originalApiKey = process.env.OPENAI_API_KEY;
+
+beforeEach(() => {
+  process.env.OPENAI_API_KEY = 'test-key';
+  global.fetch = jest.fn();
+});
+
+afterEach(() => {
+  global.fetch = originalFetch;
+  if (originalApiKey === undefined) delete process.env.OPENAI_API_KEY;
+  else process.env.OPENAI_API_KEY = originalApiKey;
+});
+
+it('summarizes every agent-visible note and never submits hidden notes to the model', async () => {
+  const note = buildReferralNotesSummary('ref-1', [
+    { content: 'Private finances', authorName: 'Secret author', hiddenFromAgent: true },
+    { content: 'Looking in Denver', createdAt: '2026-12-01T16:00:00Z', authorName: 'Kristen' },
+    { content: 'Now looking in Aurora', createdAt: '2026-12-04T16:00:00Z', hiddenFromMc: true },
+    { content: '  Call after 5 pm  \n\n\n  Prefers texts  ', hiddenFromAgent: false },
+  ]);
+  expect(note.body).not.toMatch(/Private|Secret/);
+  expect(note.body.indexOf('Now looking')).toBeLessThan(note.body.indexOf('Looking in Denver'));
+  expect(note.body).toContain('Call after 5 pm\n\nPrefers texts');
+  (global.fetch as jest.Mock).mockResolvedValue(Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: '  • Now looking in Aurora.\n• Prefers texts; call after 5 pm.  ' } }],
+  }));
+  const result = await summarizeFubReferralNotes(note);
+  const request = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+  expect(request.messages[1].content).toBe(note.body);
+  expect(request.messages[1].content).toContain('Looking in Denver');
+  expect(request.messages[1].content).not.toMatch(/Private|Secret/);
+  expect(result).toEqual({
+    key: 'referrio-notes-summary:ref-1', label: 'Referrio notes summary',
+    body: '• Now looking in Aurora.\n• Prefers texts; call after 5 pm.',
+  });
+  expect((global.fetch as jest.Mock).mock.calls[0][1].signal).toBeInstanceOf(AbortSignal);
+});
+
+it.each([undefined, [], [{ content: 'Hidden', hiddenFromAgent: true }, { content: '   ' }]])(
+  'keeps an explicit empty summary note without making a model request', async notes => {
+    const note = buildReferralNotesSummary('ref-1', notes);
+    await expect(summarizeFubReferralNotes(note)).resolves.toEqual(note);
+    expect(note.body).toBe('No shared notes were available when this referral was sent.');
+    expect(global.fetch).not.toHaveBeenCalled();
+  },
+);
+
+it('preserves all visible notes when AI is not configured or the history is too long', async () => {
+  const note = buildReferralNotesSummary('ref-1', [{ content: 'Call tomorrow', createdAt: 'invalid' }]);
+  delete process.env.OPENAI_API_KEY;
+  await expect(summarizeFubReferralNotes(note)).resolves.toEqual(note);
+  expect(note.body).toBe('• Call tomorrow');
+  process.env.OPENAI_API_KEY = 'test-key';
+  const longNote = buildReferralNotesSummary('ref-1', [{ content: 'Fact '.repeat(10_000) }]);
+  await expect(summarizeFubReferralNotes(longNote)).resolves.toEqual(longNote);
+  expect(longNote.body.length).toBeGreaterThan(48_000);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  { finish_reason: 'length', message: { content: 'Incomplete' } },
+  { finish_reason: 'stop', message: { content: ' ' } },
+  { finish_reason: 'stop', message: { content: null } },
+])('falls back to all notes instead of using incomplete or empty output', async choice => {
+  const note = buildReferralNotesSummary('ref-1', [{ content: 'Do not lose this fact' }]);
+  (global.fetch as jest.Mock).mockResolvedValue(Response.json({ choices: [choice] }));
+  await expect(summarizeFubReferralNotes(note)).resolves.toEqual(note);
+});
+
+it('falls back to the tidy source notes on an API error or timeout', async () => {
+  const note = buildReferralNotesSummary('ref-1', [{ content: 'Keep the appointment' }]);
+  (global.fetch as jest.Mock).mockResolvedValueOnce(Response.json({}, { status: 503 }))
+    .mockRejectedValueOnce(new Error('timeout'));
+  await expect(summarizeFubReferralNotes(note)).resolves.toEqual(note);
+  await expect(summarizeFubReferralNotes(note)).resolves.toEqual(note);
+});

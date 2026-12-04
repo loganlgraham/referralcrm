@@ -1,7 +1,9 @@
 import { createHmac } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 import { getVercelOidcToken } from '@vercel/functions/oidc';
 
 import type { AutomationList, FubEnrollment } from '@/lib/fub/automations';
+import { cleanFubIntakeBody } from '@/lib/fub/intake-note';
 import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
 import { trustedIntelligenceUrl } from '@/lib/intelligence/remote';
 import {
@@ -89,6 +91,7 @@ export async function getFubAgentChoices() {
 }
 
 export function createLiveFubClient(fubUserId: number): MockFubClient {
+  let nextNoteAt = 0;
   return {
     resolveCustomer: async (input) => {
       const result = await perform<{ personId: number; created: boolean; source?: string }>('resolve_customer', { ...input, fubUserId });
@@ -112,8 +115,21 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
       }
       return result;
     },
-    populateFields: (input) => perform('populate_fields', input),
-    addNote: (input) => perform('add_note', input),
+    populateFields: async (input) => {
+      const result = await perform<{ populated: string[]; preserved: string[]; tags?: string[] }>('populate_fields', input);
+      if (input.tags?.some(tag => !result.tags?.includes(tag))) {
+        throw new MockFubOperationError('definitive', 'fub_tags_unconfirmed', 'Follow Up Boss did not confirm the mortgage consultant tag. Retry the send.');
+      }
+      return result;
+    },
+    addNote: async (input) => {
+      // FUB timestamps notes to the second. Avoid ties so the summary stays newest.
+      const wait = nextNoteAt - Date.now();
+      if (wait > 0) await delay(wait);
+      const result = await perform<{ created: boolean }>('add_note', input);
+      nextNoteAt = Date.now() + 1100;
+      return result;
+    },
   };
 }
 
@@ -163,30 +179,15 @@ export async function readIntakeForHandoff(messageId: string) {
       ),
     };
   }
-  const body = original.text || original.html || '';
+  const body = cleanFubIntakeBody(original.text?.trim() || original.html || '');
   const fields = Object.fromEntries(
     (original.fields ?? []).map(({ label, value }) => [label, value]),
   );
   if (!original.fields?.length) {
-    for (const line of body.split(/\r?\n|<br\s*\/?>/i)) {
+    for (const line of body.split('\n')) {
       const match = /^\s*([^:]{1,100}):\s*(.+)$/.exec(line);
       if (match) fields[match[1]] = match[2];
     }
   }
-  const note =
-    [
-      original.from && 'From: ' + original.from,
-      original.to?.length && 'To: ' + original.to.join(', '),
-      original.cc?.length && 'Cc: ' + original.cc.join(', '),
-      original.receivedAt &&
-        'Date: ' + new Date(original.receivedAt).toISOString(),
-      'Subject: ' + (original.subject ?? ''),
-      original.attachmentNames?.length &&
-        'Attachments: ' + original.attachmentNames.join(', '),
-    ]
-      .filter(Boolean)
-      .join('\n') +
-    '\n\n' +
-    body;
-  return { fields, note };
+  return { fields, note: body };
 }

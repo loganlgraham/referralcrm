@@ -3,6 +3,7 @@ import {
   summarizeMockFubSteps,
 } from '@/lib/fub/mock-fub-journal';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
+import type { FubAuditPlaybookResult } from '@/lib/fub/automations';
 import type {
   MockFubSendAttemptRecord,
   MockFubStepName,
@@ -32,8 +33,10 @@ export type MockFubApprovalInput = {
   intakeFields: Record<string, string>;
   note: MockFubNoteInput;
   mortgageConsultantNote?: MockFubNoteInput | null;
+  referralNotesSummary?: MockFubNoteInput;
   allowReengagement?: boolean;
   reengagementNote?: MockFubNoteInput | null;
+  startAuditPlaybook?: boolean;
 };
 
 export type MockFubClient = {
@@ -55,13 +58,18 @@ export type MockFubClient = {
   populateFields(input: {
     personId: number;
     fields: Record<string, string>;
+    tags?: string[];
     operationKey: string;
-  }): Promise<{ populated: string[]; preserved: string[] }>;
+  }): Promise<{ populated: string[]; preserved: string[]; tags?: string[] }>;
   addNote(input: {
     personId: number;
     note: MockFubNoteInput;
     operationKey: string;
   }): Promise<{ created: boolean }>;
+  startAuditPlaybook?(input: {
+    personId: number;
+    operationKey: string;
+  }): Promise<FubAuditPlaybookResult>;
 };
 
 export type MockFubAttemptRepository = {
@@ -164,8 +172,9 @@ async function executeStep(
         if (!input.reengagementNote) throw new MockFubOperationError('definitive', 'mc_missing', 'Add the client first name and mortgage consultant details before sending the reengagement note.');
         return client.addNote({ personId: requirePersonId(attempt), note: input.reengagementNote, operationKey: step.operationKey });
       }
-      // Persist the intake receipt before sending the separate consultant note.
-      // A definitive consultant-note failure can then retry without duplicating intake.
+      // FUB displays the newest note first: send intake, consultant, then summary.
+      // Persist each receipt before the next note so a definitive failure can retry
+      // without duplicating the notes already confirmed by FUB.
       if (!step.result?.intakeNoteComplete) {
         const result = await client.addNote({
           personId: requirePersonId(attempt),
@@ -173,17 +182,37 @@ async function executeStep(
           operationKey: step.operationKey,
         });
         step.result = { ...result, intakeNoteComplete: true };
-        if (input.mortgageConsultantNote) await checkpoint();
+        if (input.mortgageConsultantNote || input.referralNotesSummary) await checkpoint();
       }
-      if (input.mortgageConsultantNote) {
+      if (input.mortgageConsultantNote && !step.result?.mortgageConsultantNoteComplete) {
         const result = await client.addNote({
           personId: requirePersonId(attempt),
           note: input.mortgageConsultantNote,
           operationKey: `${step.operationKey}:mortgage_consultant:add_note`,
         });
-        return { ...step.result, mortgageConsultantNoteComplete: true, mortgageConsultantNoteCreated: result.created };
+        step.result = { ...step.result, mortgageConsultantNoteComplete: true, mortgageConsultantNoteCreated: result.created };
+        if (input.referralNotesSummary) await checkpoint();
+      }
+      if (input.referralNotesSummary && !step.result?.referralNotesSummaryComplete) {
+        const result = await client.addNote({
+          personId: requirePersonId(attempt),
+          note: input.referralNotesSummary,
+          operationKey: `${step.operationKey}:referral_notes_summary:add_note`,
+        });
+        step.result = { ...step.result, referralNotesSummaryComplete: true, referralNotesSummaryCreated: result.created };
       }
       return step.result;
+    }
+    case 'start_automation': {
+      if (reengagement) return { skipped: true, reason: 'reengagement' };
+      if (!input.startAuditPlaybook) return { skipped: true, reason: 'not_requested' };
+      if (!client.startAuditPlaybook) {
+        throw new MockFubOperationError('definitive', 'automation_unavailable', 'The new-lead audit playbook could not be started. Retry the handoff.');
+      }
+      return client.startAuditPlaybook({
+        personId: requirePersonId(attempt),
+        operationKey: step.operationKey,
+      });
     }
     default: {
       const exhaustive: never = stepName;

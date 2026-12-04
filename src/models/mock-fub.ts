@@ -5,6 +5,7 @@ export const MOCK_FUB_STEP_NAMES = [
   'assign_agent',
   'populate_fields',
   'add_note',
+  'start_automation',
 ] as const;
 
 export type MockFubStepName = (typeof MOCK_FUB_STEP_NAMES)[number];
@@ -95,6 +96,15 @@ const mockFubPersonSchema = new Schema(
     tags: { type: [String], default: [] },
     fields: { type: Schema.Types.Mixed, default: {} },
     notes: { type: [mockFubNoteSchema], default: [] },
+    automationEnrollments: {
+      type: [new Schema({
+        id: { type: Number, required: true },
+        automationId: { type: Number, required: true },
+        name: { type: String, required: true },
+        status: { type: String, required: true },
+      }, { _id: false })],
+      default: [],
+    },
     operationKeys: { type: [String], default: [] },
   },
   { timestamps: true },

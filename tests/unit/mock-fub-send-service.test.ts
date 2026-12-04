@@ -11,6 +11,15 @@ import { IntelligenceAgentLink, IntelligenceLink } from '@/models/intelligence-l
 import { MockFubSendAttempt, FubSendAttempt } from '@/models/mock-fub';
 import { Referral } from '@/models/referral';
 import { User } from '@/models/user';
+import { summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
+import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
+
+jest.mock('@/lib/server/fub-automation-start', () => ({ ensureFubAuditPlaybook: jest.fn() }));
+
+jest.mock('@/lib/server/fub-referral-notes', () => ({
+  ...jest.requireActual('@/lib/server/fub-referral-notes'),
+  summarizeFubReferralNotes: jest.fn(async note => note),
+}));
 
 jest.mock('@/lib/server/live-fub-handoff', () => ({ liveFubEnabled: jest.fn(), createLiveFubClient: jest.fn(), getFubAgentChoices: jest.fn(), readIntakeForHandoff: jest.fn() }));
 jest.mock('@/lib/server/intelligence-viewer', () => ({ authorizeFubViewer: jest.fn() }));
@@ -147,6 +156,74 @@ describe('mock FUB approval preview service', () => {
     expect(result.preview.approvalKey).toMatch(/^[a-f0-9]{64}$/u);
   });
 
+  it.each(['AHA', 'AHA_OOS'])('adds the raw MC tag for %s but starts the playbook only for AHA', async channel => {
+    const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+    const referralId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    const agentId = 'cccccccccccccccccccccccc';
+    const session = { user: { id: actorId, role: 'admin' }, expires: '' } as const;
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (getFubAgentChoices as jest.Mock).mockResolvedValue([{ id: 72, name: 'Kristen Truong' }]);
+    (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', userId: actorId, access: { ok: true } });
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    (readIntakeForHandoff as jest.Mock).mockResolvedValue({ fields: { Source: 'JasonCr', 'So: (Source)': 'Google Search' }, note: 'Original intake' });
+    referralFind.mockReturnValue(referralChain({
+      org: 'AHA', status: 'Paired', inboundEmail: { channel, messageId: 'archived-intake' },
+      source: 'Google Search', borrower: { name: 'Taylor Client' },
+      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
+    }));
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
+    await expect(sendOnPair(referralId, session, agentId)).resolves.toMatchObject({ sent: true });
+    const [handoff, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
+    expect(handoff.tags).toEqual(channel === 'AHA' ? ['AFCLead'] : ['OOS Referral', 'AFCLead']);
+    expect(handoff.startAuditPlaybook).toBe(channel === 'AHA');
+    expect(readIntakeForHandoff).not.toHaveBeenCalled();
+    await dependencies.client.populateFields({ personId: 42, fields: handoff.intakeFields, operationKey: 'fields' });
+    expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({ tags: ['JasonCr'] }));
+    if (handoff.startAuditPlaybook) {
+      await dependencies.client.startAuditPlaybook({ personId: 42, operationKey: 'automation' });
+      expect(ensureFubAuditPlaybook).toHaveBeenCalledWith({ personId: 42, referralId, actorId });
+    } else {
+      expect(ensureFubAuditPlaybook).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(['AHA', 'AHA_OOS'])('prepares a separate visible-notes summary for %s and summarizes only when sending it', async channel => {
+    const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+    const agentId = 'cccccccccccccccccccccccc';
+    const session = { user: { id: actorId, role: 'admin' }, expires: '' } as const;
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (getFubAgentChoices as jest.Mock).mockResolvedValue([{ id: 72, name: 'Kristen Truong' }]);
+    (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', userId: actorId, access: { ok: true } });
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    const referralQuery = referralChain({
+      org: 'AHA', status: 'Paired', inboundEmail: { channel },
+      borrower: { name: 'Taylor Client' },
+      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
+      initialNotes: 'Legacy private note',
+      notes: [
+        { content: 'Visible client preferences' },
+        { content: 'Private details', hiddenFromAgent: true },
+        { content: 'Follow up Friday', hiddenFromMc: true },
+      ],
+    });
+    referralFind.mockReturnValue(referralQuery);
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
+    await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true });
+    expect(referralQuery.select).toHaveBeenCalledWith(expect.stringContaining(' notes '));
+    const [handoff, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
+    expect(handoff.referralNotesSummary.body).toContain('Visible client preferences');
+    expect(handoff.referralNotesSummary.body).toContain('Follow up Friday');
+    expect(handoff.referralNotesSummary.body).not.toMatch(/Private details|Legacy private/);
+    expect(handoff.mortgageConsultantNote.body).toBe('Mortgage consultant contact information has not been provided.');
+    expect(summarizeFubReferralNotes).not.toHaveBeenCalled();
+    await dependencies.client.addNote({ personId: 42, note: handoff.referralNotesSummary, operationKey: 'summary' });
+    expect(summarizeFubReferralNotes).toHaveBeenCalledWith(handoff.referralNotesSummary);
+    expect(liveClient.addNote).toHaveBeenCalledWith(expect.objectContaining({ note: handoff.referralNotesSummary }));
+    expect(readIntakeForHandoff).not.toHaveBeenCalled();
+  });
+
   it.each([
     { channel: undefined, designation: 'AHA', expectedSource: 'AFC' },
     { channel: 'AHA', designation: 'AHA', expectedSource: 'AFC' },
@@ -245,6 +322,8 @@ describe('mock FUB approval preview service', () => {
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true, message: expect.stringContaining('current agent was kept') });
     expect(readIntakeForHandoff).not.toHaveBeenCalled();
     expect(liveClient.populateFields).not.toHaveBeenCalled();
+    expect(summarizeFubReferralNotes).not.toHaveBeenCalled();
+    expect(ensureFubAuditPlaybook).not.toHaveBeenCalled();
     expect(liveClient.addNote).toHaveBeenCalledTimes(1);
     expect(liveClient.addNote).toHaveBeenCalledWith(expect.objectContaining({ note: expect.objectContaining({
       body: 'Reengaged with AFC - back on the scene! Reach out to the MC to touch base before following up with Mary Ann. The MC is Chris Leo, christopher.leo@americanfinancing.net, 720-213-3005',

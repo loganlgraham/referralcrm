@@ -7,6 +7,7 @@ import {
 } from '@/lib/fub/mock-fub-orchestrator';
 import { createMockFubSteps } from '@/lib/fub/mock-fub-journal';
 import type { MockFubSendAttemptRecord } from '@/models/mock-fub';
+import { FUB_NEW_LEAD_AUDIT_PLAYBOOK } from '@/lib/fub/automations';
 
 const approval: MockFubApprovalInput = {
   fixtureRunId: 'fixture-run-1',
@@ -58,7 +59,7 @@ function createRepository(): MockFubAttemptRepository & {
         fubUserId: input.fubUserId,
         personId: input.existingPersonId,
         status: 'pending',
-        steps: createMockFubSteps(input.fixtureRunId, input.referralId),
+        steps: createMockFubSteps(input.fixtureRunId, input.referralId, Boolean(input.startAuditPlaybook)),
         approvedAt: new Date('2026-11-20T04:00:00.000Z'),
         completedAt: null,
       };
@@ -109,6 +110,7 @@ function successfulClient(
     assignAgent: jest.fn(async () => ({ previousUserId: 44, assignedUserId: 71 })),
     populateFields: jest.fn(async () => ({ populated: ['referrioLookingInZip'], preserved: [] })),
     addNote: jest.fn(async () => ({ created: true })),
+    startAuditPlaybook: jest.fn(async () => ({ automationId: 70, enrollmentId: 100, name: FUB_NEW_LEAD_AUDIT_PLAYBOOK, status: 'Running', alreadyStarted: false })),
     ...overrides,
   };
 }
@@ -121,15 +123,67 @@ describe('mock FUB approval orchestrator', () => {
       resolveCustomer: jest.fn(async () => ({ personId: 501, created: false })),
       assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })),
     });
-    const input = { ...approval, existingPersonId, allowReengagement: true, reengagementNote: note };
+    const input = {
+      ...approval,
+      existingPersonId,
+      allowReengagement: true,
+      startAuditPlaybook: true,
+      reengagementNote: note,
+      mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' },
+      referralNotesSummary: { key: 'summary', label: 'Referrio notes summary', body: 'Visible notes' },
+    };
     const result = await runMockFubApproval(input, { repository, client });
     expect(result.status).toBe('success');
     expect(result.steps.find(step => step.name === 'populate_fields')?.status).toBe('skipped');
     expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ preserveExistingAssignment: true }));
     expect(client.populateFields).not.toHaveBeenCalled();
+    expect(client.startAuditPlaybook).not.toHaveBeenCalled();
     expect(client.addNote).toHaveBeenCalledWith(expect.objectContaining({ personId: 501, note }));
     await runMockFubApproval(input, { repository, client });
     expect(client.addNote).toHaveBeenCalledTimes(1);
+  });
+
+  it('starts the AHA audit playbook after all three notes and does not repeat a completed send', async () => {
+    const repository = createRepository();
+    const client = successfulClient();
+    const input = {
+      ...approval, startAuditPlaybook: true,
+      mortgageConsultantNote: { key: 'mc', label: 'MC', body: 'Details' },
+      referralNotesSummary: { key: 'summary', label: 'Summary', body: 'Visible notes' },
+    };
+    const result = await runMockFubApproval(input, { repository, client });
+    expect(result.status).toBe('success');
+    expect(result.steps.at(-1)).toMatchObject({ name: 'start_automation', status: 'succeeded', result: { automationId: 70, enrollmentId: 100 } });
+    const notes = client.addNote as jest.Mock;
+    const start = client.startAuditPlaybook as jest.Mock;
+    expect(start.mock.invocationCallOrder[0]).toBeGreaterThan(notes.mock.invocationCallOrder[2]);
+    await runMockFubApproval(input, { repository, client });
+    expect(start).toHaveBeenCalledTimes(1);
+    expect(notes).toHaveBeenCalledTimes(3);
+  });
+
+  it.each(['definitive', 'ambiguous'] as const)('handles a %s audit start failure without repeating earlier handoff work', async certainty => {
+    const repository = createRepository();
+    const client = successfulClient();
+    const start = client.startAuditPlaybook as jest.Mock;
+    start.mockRejectedValueOnce(new MockFubOperationError(certainty, 'automation_error', 'Start unavailable'));
+    const input = { ...approval, startAuditPlaybook: true };
+    const first = await runMockFubApproval(input, { repository, client });
+    expect(first.status).toBe(certainty === 'definitive' ? 'partial_failure' : 'ambiguous');
+    const retry = await runMockFubApproval(input, { repository, client });
+    expect(retry.status).toBe(certainty === 'definitive' ? 'success' : 'ambiguous');
+    expect(client.assignAgent).toHaveBeenCalledTimes(1);
+    expect(client.populateFields).toHaveBeenCalledTimes(1);
+    expect(client.addNote).toHaveBeenCalledTimes(1);
+    expect(start).toHaveBeenCalledTimes(certainty === 'definitive' ? 2 : 1);
+  });
+
+  it('does not start an automation for OOS or retroactively start one for an old completed send', async () => {
+    const repository = createRepository();
+    const client = successfulClient();
+    await runMockFubApproval({ ...approval, startAuditPlaybook: false }, { repository, client });
+    await runMockFubApproval({ ...approval, startAuditPlaybook: true }, { repository, client });
+    expect(client.startAuditPlaybook).not.toHaveBeenCalled();
   });
 
   it('preserves new-contact and OOS assignment behavior', async () => {
@@ -192,6 +246,106 @@ describe('mock FUB approval orchestrator', () => {
     expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
     expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
     expect(addNote).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([false, true])('sends intake, consultant, then summary for a normal handoff (OOS %s)', async (oos) => {
+    const repository = createRepository();
+    const client = successfulClient();
+    const input = {
+      ...approval,
+      allowReengagement: !oos,
+      mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' },
+      referralNotesSummary: { key: 'summary', label: 'Referrio notes summary', body: 'Visible notes' },
+    };
+
+    const result = await runMockFubApproval(input, { repository, client });
+    expect(result.status).toBe('success');
+    expect((client.addNote as jest.Mock).mock.calls.map(([call]) => call.note.key))
+      .toEqual([approval.note.key, 'mc', 'summary']);
+    expect(result.steps.find(step => step.name === 'add_note')?.result).toMatchObject({
+      intakeNoteComplete: true,
+      mortgageConsultantNoteComplete: true,
+      referralNotesSummaryComplete: true,
+    });
+    await runMockFubApproval(input, { repository, client });
+    expect(client.addNote).toHaveBeenCalledTimes(3);
+  });
+
+  it('retries only a definitively rejected summary using the same operation key', async () => {
+    const repository = createRepository();
+    const addNote = jest.fn()
+      .mockResolvedValueOnce({ created: true })
+      .mockResolvedValueOnce({ created: true })
+      .mockRejectedValueOnce(new MockFubOperationError('definitive', 'rejected', 'Summary rejected'))
+      .mockResolvedValueOnce({ created: true });
+    const client = successfulClient({ addNote });
+    const input = {
+      ...approval,
+      mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' },
+      referralNotesSummary: { key: 'summary', label: 'Referrio notes summary', body: 'Visible notes' },
+    };
+
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('partial_failure');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    expect(addNote.mock.calls.map(([call]) => call.note.key))
+      .toEqual([approval.note.key, 'mc', 'summary', 'summary']);
+    expect(addNote.mock.calls[2][0].operationKey).toBe(addNote.mock.calls[3][0].operationKey);
+    expect(new Set(addNote.mock.calls.map(([call]) => call.operationKey)).size).toBe(3);
+  });
+
+  it('blocks all further sends when the summary outcome is uncertain', async () => {
+    const repository = createRepository();
+    const addNote = jest.fn()
+      .mockResolvedValueOnce({ created: true })
+      .mockResolvedValueOnce({ created: true })
+      .mockRejectedValueOnce(new MockFubOperationError('ambiguous', 'timeout', 'Unknown summary result'));
+    const client = successfulClient({ addNote });
+    const input = {
+      ...approval,
+      mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' },
+      referralNotesSummary: { key: 'summary', label: 'Referrio notes summary', body: 'Visible notes' },
+    };
+
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect(addNote).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops before the summary when saving the consultant receipt fails', async () => {
+    const repository = createRepository();
+    const save = repository.save.bind(repository);
+    let rejectReceipt = true;
+    repository.save = jest.fn(async attempt => {
+      const noteStep = attempt.steps.find(step => step.name === 'add_note');
+      if (rejectReceipt && noteStep?.status === 'running' && noteStep.result?.mortgageConsultantNoteComplete) {
+        rejectReceipt = false;
+        throw new Error('Receipt save unavailable');
+      }
+      return save(attempt);
+    });
+    const client = successfulClient();
+    const input = {
+      ...approval,
+      mortgageConsultantNote: { key: 'mc', label: 'Mortgage consultant', body: 'Details' },
+      referralNotesSummary: { key: 'summary', label: 'Referrio notes summary', body: 'Visible notes' },
+    };
+
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('ambiguous');
+    expect((client.addNote as jest.Mock).mock.calls.map(([call]) => call.note.key))
+      .toEqual([approval.note.key, 'mc']);
+  });
+
+  it('keeps the summary after intake when a consultant note is unavailable', async () => {
+    const client = successfulClient();
+    const result = await runMockFubApproval({
+      ...approval,
+      referralNotesSummary: { key: 'summary', label: 'Referrio notes summary', body: 'Visible notes' },
+    }, { repository: createRepository(), client });
+
+    expect(result.status).toBe('success');
+    expect((client.addNote as jest.Mock).mock.calls.map(([call]) => call.note.key))
+      .toEqual([approval.note.key, 'summary']);
   });
   it('includes the OOS tag in the journaled assignment and does not repeat it on retry', async () => {
     const repository = createRepository();

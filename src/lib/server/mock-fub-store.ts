@@ -84,7 +84,7 @@ export function createMongooseMockFubAttemptRepository(live = false): MockFubAtt
           fubUserId: input.fubUserId,
           personId: input.existingPersonId,
           status: 'pending',
-          steps: createMockFubSteps(input.fixtureRunId, input.referralId),
+          steps: createMockFubSteps(input.fixtureRunId, input.referralId, Boolean(input.startAuditPlaybook)),
           approvedAt: new Date(),
         });
         return normalizeAttempt(created.toObject());
@@ -200,6 +200,12 @@ function normalizePerson(doc: Record<string, any>): MockFubPersonState {
       ...(typeof note.referralUrl === 'string' ? { referralUrl: note.referralUrl } : {}),
       createdAt: new Date(note.createdAt),
     })),
+    automationEnrollments: (doc.automationEnrollments ?? []).map((enrollment: Record<string, any>) => ({
+      id: Number(enrollment.id),
+      automationId: Number(enrollment.automationId),
+      name: String(enrollment.name),
+      status: String(enrollment.status),
+    })),
     operationKeys: Array.isArray(doc.operationKeys)
       ? doc.operationKeys.map(String)
       : [],
@@ -304,6 +310,9 @@ export function createMongooseMockFubPersonRepository(): MockFubPersonRepository
                 operationKeys: {
                   $setUnion: [{ $ifNull: ['$operationKeys', []] }, [operationKey]],
                 },
+                tags: {
+                  $setUnion: [{ $ifNull: ['$tags', []] }, person.tags ?? []],
+                },
               },
             },
           ],
@@ -316,6 +325,17 @@ export function createMongooseMockFubPersonRepository(): MockFubPersonRepository
           { ...filter, 'notes.key': { $ne: note.key } },
           {
             $push: { notes: note },
+            $addToSet: { operationKeys: operationKey },
+          },
+          { new: true },
+        ).lean<Record<string, any> | null>();
+      } else if (operationName === 'start_automation') {
+        const enrollment = person.automationEnrollments?.at(-1);
+        if (!enrollment) throw new Error('Mock FUB automation enrollment is required.');
+        doc = await MockFubPerson.findOneAndUpdate(
+          { ...filter, 'automationEnrollments.automationId': { $ne: enrollment.automationId }, 'automationEnrollments.name': { $ne: enrollment.name } },
+          {
+            $push: { automationEnrollments: enrollment },
             $addToSet: { operationKeys: operationKey },
           },
           { new: true },
