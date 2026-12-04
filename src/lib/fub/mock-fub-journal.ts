@@ -7,8 +7,9 @@ import {
 export function createMockFubSteps(
   fixtureRunId: string,
   referralId: string,
+  includeAuditPlaybook = false,
 ): MockFubStepRecord[] {
-  return MOCK_FUB_STEP_NAMES.map((name) => ({
+  return MOCK_FUB_STEP_NAMES.filter((name) => includeAuditPlaybook || name !== 'start_automation').map((name) => ({
     name,
     status: 'pending',
     attempts: 0,
@@ -26,8 +27,12 @@ export function summarizeMockFubSteps(
 ): MockFubAttemptStatus {
   if (steps.some((step) => step.status === 'ambiguous')) return 'ambiguous';
   if (steps.some((step) => step.status === 'failed')) return 'partial_failure';
+  const expectedNames = MOCK_FUB_STEP_NAMES.filter((name) =>
+    name !== 'start_automation' || steps.some((step) => step.name === 'start_automation'),
+  );
   if (
-    steps.length === MOCK_FUB_STEP_NAMES.length &&
+    steps.length === expectedNames.length &&
+    steps.every((step, index) => step.name === expectedNames[index]) &&
     steps.every((step) => step.status === 'succeeded' || step.status === 'skipped')
   ) {
     return 'success';

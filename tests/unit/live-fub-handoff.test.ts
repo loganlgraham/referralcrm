@@ -1,10 +1,13 @@
 /** @jest-environment node */
 import { getVercelOidcToken } from '@vercel/functions/oidc';
+import { setTimeout as delay } from 'node:timers/promises';
 
-import { createLiveFubClient, getFubAgentChoices, readFubAutomations } from '@/lib/server/live-fub-handoff';
+import { createLiveFubClient, getFubAgentChoices, readFubAutomations, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
+import { InboundReferralMessage } from '@/models/inbound-referral-message';
 
 jest.mock('@vercel/functions/oidc', () => ({ getVercelOidcToken: jest.fn() }));
-jest.mock('@/models/inbound-referral-message', () => ({ InboundReferralMessage: {} }));
+jest.mock('node:timers/promises', () => ({ setTimeout: jest.fn(async () => {}) }));
+jest.mock('@/models/inbound-referral-message', () => ({ InboundReferralMessage: { findById: jest.fn() } }));
 
 const originalFetch = global.fetch;
 const originalEnv = process.env;
@@ -36,8 +39,25 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  jest.restoreAllMocks();
   global.fetch = originalFetch;
   process.env = originalEnv;
+});
+
+it('spaces confirmed live notes apart to avoid same-second ordering ties', async () => {
+  jest.spyOn(Date, 'now').mockReturnValue(10_000);
+  global.fetch = jest.fn(async () => Response.json({ created: true }));
+  const client = createLiveFubClient(72);
+  const input = { personId: 123, note: { key: 'intake', label: 'Intake', body: 'Body' }, operationKey: 'intake' };
+  await client.addNote(input);
+  let release!: () => void;
+  (delay as jest.Mock).mockImplementationOnce(() => new Promise<void>(resolve => { release = resolve; }));
+  const second = client.addNote({ ...input, note: { ...input.note, key: 'mc' }, operationKey: 'mc' });
+  expect(delay).toHaveBeenLastCalledWith(1100);
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+  release();
+  await second;
+  expect(global.fetch).toHaveBeenCalledTimes(2);
 });
 
 it('sends the OOS tag with assignment and requires confirmation from the integration service', async () => {
@@ -68,6 +88,16 @@ it('requires confirmation of the lender as well as both OOS tags', async () => {
   await expect(createLiveFubClient(72).assignAgent(input)).resolves.toMatchObject({ assignedLenderId: 6 });
 });
 
+it('sends the MC acronym with intake fields and requires its confirmation', async () => {
+  const input = { personId: 123, fields: { source: 'JasonCr' }, tags: ['JasonCr'], operationKey: 'fields' };
+  global.fetch = jest.fn(async () => Response.json({ populated: [], preserved: [], tags: ['Existing', 'AFCLead', 'JasonCr'] }));
+  await expect(createLiveFubClient(72).populateFields(input)).resolves.toMatchObject({ tags: ['Existing', 'AFCLead', 'JasonCr'] });
+  expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toMatchObject({ operation: 'populate_fields', input });
+  global.fetch = jest.fn(async () => Response.json({ populated: [], preserved: [], tags: ['AFCLead'] }));
+  await expect(createLiveFubClient(72).populateFields(input)).rejects.toMatchObject({ certainty: 'definitive', code: 'fub_tags_unconfirmed' });
+  await expect(createLiveFubClient(72).populateFields({ personId: 123, fields: {}, operationKey: 'legacy-fields' })).resolves.toMatchObject({ populated: [] });
+});
+
 it.each([
   { status: 403, code: undefined },
   { status: 403, code: 'invalid_signature' },
@@ -87,4 +117,30 @@ it('does not apply an automation restriction code to other handoff operations', 
   }, { status: 403 }));
 
   await expect(getFubAgentChoices()).rejects.toMatchObject({ code: 'fub_handoff_incomplete', status: 403 });
+});
+
+it('exports only the cleaned archived intake body and preserves archived field mappings', async () => {
+  (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: jest.fn().mockResolvedValue({
+    from: 'intake@example.test', to: ['import@example.test'], cc: ['staff@example.test'],
+    receivedAt: '2026-12-04T20:59:55.861Z', subject: 'Add Contact', attachmentNames: ['document.pdf'],
+    text: 'First Name: Taylor\nNotes: Ready to buy\n\n\n[https://u123.ct.sendgrid.net/wf/open?upn=tracker]',
+    fields: [{ label: 'First Name', value: 'Taylor' }],
+  }) });
+  global.fetch = jest.fn();
+  await expect(readIntakeForHandoff('archived-id')).resolves.toEqual({
+    fields: { 'First Name': 'Taylor' }, note: 'First Name: Taylor\nNotes: Ready to buy',
+  });
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it('cleans the older Resend intake fallback and extracts fields from HTML-only bodies', async () => {
+  (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: jest.fn().mockResolvedValue(null) });
+  global.fetch = jest.fn(async () => Response.json({ data: {
+    id: 'resend-id', from: 'intake@example.test', to: ['import@example.test'], subject: 'Add Contact',
+    text: '  ', html: '<p>First Name: Taylor</p><p>Source: JasonR</p><p>Notes: Ready &amp; waiting</p><img src="https://u123.ct.sendgrid.net/wf/open?upn=tracker">',
+  } }));
+  await expect(readIntakeForHandoff('resend-id')).resolves.toEqual({
+    fields: { 'First Name': 'Taylor', Source: 'JasonR', Notes: 'Ready & waiting' },
+    note: 'First Name: Taylor\nSource: JasonR\nNotes: Ready & waiting',
+  });
 });

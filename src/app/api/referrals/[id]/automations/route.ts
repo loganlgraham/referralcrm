@@ -1,11 +1,10 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
 import { MockFubOperationError } from '@/lib/fub/mock-fub-orchestrator';
-import { logReferralActivity } from '@/lib/server/activities';
+import { startReservedFubAutomation } from '@/lib/server/fub-automation-start';
 import { readCustomerLink } from '@/lib/server/intelligence-links';
-import { liveFubEnabled, readFubAutomations, startFubAutomation } from '@/lib/server/live-fub-handoff';
+import { liveFubEnabled, readFubAutomations } from '@/lib/server/live-fub-handoff';
 import { allowedMutation, loadAuthorized } from '@/lib/server/referral-fub-context';
-import { FubAutomationStart } from '@/models/fub-automation-start';
 
 export const dynamic = 'force-dynamic';
 type Context = { params: { id: string } };
@@ -56,29 +55,14 @@ export async function POST(request: NextRequest, { params }: Context) {
   const { personId, viewer } = context;
   if (personId !== input.data.expectedPersonId) return reply({ error: 'The linked customer changed. Refresh the referral.' }, 409);
   const { automationId, previousId } = input.data;
-  const key = [viewer.accountId, personId, automationId, previousId].join(':');
   try {
-    await FubAutomationStart.create({ _id: key, referralId: params.id, actorId: viewer.userId });
+    const result = await startReservedFubAutomation({
+      accountId: viewer.accountId, personId, automationId, previousId,
+      referralId: params.id, actorId: viewer.userId,
+    });
+    return reply(result, 201);
   } catch (error) {
-    if ((error as { code?: number }).code === 11000) return reply({ error: 'A start was already requested. Check the customer in Follow Up Boss.' }, 409);
+    if (error instanceof MockFubOperationError) return reply({ error: error.message }, error.status);
     throw error;
   }
-  let result;
-  try {
-    result = await startFubAutomation(personId, automationId, previousId);
-    if (result.personId !== personId || result.enrollment?.automationId !== automationId || !result.enrollment.id) throw new Error();
-  } catch (error) {
-    if (error instanceof MockFubOperationError && error.certainty === 'definitive') {
-      await FubAutomationStart.deleteOne({ _id: key });
-      return reply({ error: error.message }, error.status);
-    }
-    return reply({ error: 'FUB did not confirm the start. Check the customer in Follow Up Boss before trying again.' }, 502);
-  }
-  const audit = await Promise.allSettled([
-    FubAutomationStart.updateOne({ _id: key }, { $set: { enrollmentId: result.enrollment.id } }),
-    logReferralActivity({ referralId: params.id, actorRole: 'admin', actorId: viewer.userId, channel: 'update', content: 'Started FUB automation “' + result.enrollment.name + '”.' }),
-  ]);
-  const auditIncomplete = audit.some(entry => entry.status === 'rejected');
-  if (auditIncomplete) console.error('FUB automation start confirmed with incomplete local audit', { referralId: params.id, enrollmentId: result.enrollment.id });
-  return reply({ ...result, auditIncomplete }, 201);
 }

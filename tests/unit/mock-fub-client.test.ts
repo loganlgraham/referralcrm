@@ -3,6 +3,7 @@ import {
   type MockFubPersonRepository,
   type MockFubPersonState,
 } from '@/lib/fub/mock-fub-client';
+import { FUB_NEW_LEAD_AUDIT_PLAYBOOK } from '@/lib/fub/automations';
 
 function createPersonRepository(): MockFubPersonRepository & {
   people: MockFubPersonState[];
@@ -143,5 +144,40 @@ describe('persisted mock FUB client', () => {
     expect(noteSecond).toEqual({ created: false });
     expect(repository.people).toHaveLength(1);
     expect(repository.people[0].notes).toHaveLength(1);
+  });
+
+  it('adds the MC tag during field population without dropping or duplicating existing tags', async () => {
+    const repository = createPersonRepository();
+    const client = createMockFubClient({ fixtureRunId: 'fixture-1', repository });
+    const { personId } = await client.resolveCustomer({ referralId: 'ref-1', customer: { firstName: 'Test', lastName: 'Client', name: 'Test Client', email: '', phone: '' }, operationKey: 'resolve' });
+    repository.people[0].tags = ['Existing', 'AFCLead'];
+    const operation = { personId, fields: { source: 'JasonR' }, tags: ['JasonR', 'AFCLead'], operationKey: 'fixture-1:ref-1:populate_fields' };
+    expect(await client.populateFields(operation)).toMatchObject({ tags: ['Existing', 'AFCLead', 'JasonR'] });
+    expect(await client.populateFields(operation)).toMatchObject({ tags: ['Existing', 'AFCLead', 'JasonR'] });
+    expect(repository.people[0].tags).toEqual(['Existing', 'AFCLead', 'JasonR']);
+    expect(repository.people[0].fields).toEqual({ source: 'JasonR' });
+  });
+
+  it('starts one mock audit enrollment and preserves unrelated work on repeated requests', async () => {
+    const repository = createPersonRepository();
+    const behavior = jest.fn();
+    const client = createMockFubClient({ fixtureRunId: 'fixture-1', repository, behavior });
+    const { personId } = await client.resolveCustomer({ referralId: 'ref-1', customer: { firstName: 'Test', lastName: 'Client', name: 'Test Client', email: '', phone: '' }, operationKey: 'resolve' });
+    const unrelated = { id: 7, automationId: 2, name: 'Existing automation', status: 'complete' };
+    repository.people[0].automationEnrollments = [unrelated];
+    repository.people[0].fields = { source: 'Keep' };
+    repository.people[0].tags = ['AFCLead'];
+    const note = { key: 'intake', label: 'Intake', body: 'Keep', createdAt: new Date() };
+    repository.people[0].notes = [note];
+    const operation = { personId, operationKey: 'fixture-1:ref-1:start_automation' };
+    expect(await client.startAuditPlaybook!(operation)).toMatchObject({ name: FUB_NEW_LEAD_AUDIT_PLAYBOOK, alreadyStarted: false });
+    expect(await client.startAuditPlaybook!(operation)).toMatchObject({ name: FUB_NEW_LEAD_AUDIT_PLAYBOOK, alreadyStarted: true });
+    expect(await client.startAuditPlaybook!({ ...operation, operationKey: 'new:start_automation' })).toMatchObject({ alreadyStarted: true });
+    expect(repository.people[0].automationEnrollments).toHaveLength(2);
+    expect(repository.people[0].automationEnrollments?.[0]).toEqual(unrelated);
+    expect(repository.people[0].notes).toEqual([note]);
+    expect(repository.people[0].fields).toEqual({ source: 'Keep' });
+    expect(repository.people[0].tags).toEqual(['AFCLead']);
+    expect(behavior.mock.calls.filter(([event]) => event.operation === 'start_automation')).toHaveLength(2);
   });
 });

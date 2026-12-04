@@ -3,6 +3,9 @@ import { createLiveFubClient, getFubAgentChoices, liveFubEnabled, readIntakeForH
 import { createHash } from 'node:crypto';
 import { buildFubReengagementNote, buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
+import { buildReferralNotesSummary, summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
+import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
+import { extractFubMcTag } from '@/lib/fub/mc-tag';
 
 import { Types } from 'mongoose';
 import type { Session } from 'next-auth';
@@ -94,6 +97,7 @@ type LoadedApproval = {
   selectedAgentName: string;
   fubAssigneeName: string;
   tags: string[];
+  startAuditPlaybook: boolean;
   selectionSource: 'auto' | 'manual';
   fubUserId: number | null;
   mappingState: MockFubMappingState;
@@ -102,6 +106,7 @@ type LoadedApproval = {
   intakeFields: Record<string, string>;
   leadSource?: 'AFC';
   mortgageConsultantNote: MockFubNoteInput | null;
+  referralNotesSummary: MockFubNoteInput;
   allowReengagement: boolean;
   reengagementNote: MockFubNoteInput | null;
   inboundMessageId?: string;
@@ -162,7 +167,7 @@ async function loadApproval(
 
   const referral = await Referral.findById(referralId)
     .select(
-      'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
+      'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes notes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
     )
     .populate('lender', 'name email phone')
     .populate('assignedAgent buySideAgent sellSideAgent', 'name ahaDesignation')
@@ -236,9 +241,15 @@ async function loadApproval(
     selectedAgentName: populatedName(selectedAgent),
     fubAssigneeName: route === 'AHA_OOS' ? AHA_OOS_FUB_ASSIGNEE : populatedName(selectedAgent),
     tags: route === 'AHA_OOS' ? [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG] : [AFC_LEAD_FUB_TAG],
+    startAuditPlaybook: route === 'AHA',
     leadSource: route === 'AHA' && selectedAgent && typeof selectedAgent === 'object'
       && 'ahaDesignation' in selectedAgent && selectedAgent.ahaDesignation === 'AHA' ? 'AFC' : undefined,
-    mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source),
+    mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source) ?? {
+      key: `referrio-mortgage-consultant:${referralId}`,
+      label: 'Mortgage consultant contact information',
+      body: 'Mortgage consultant contact information has not been provided.',
+    },
+    referralNotesSummary: buildReferralNotesSummary(referralId, referral.notes),
     allowReengagement: route === 'AHA',
     reengagementNote: buildFubReengagementNote(referralId, String(borrower.firstName || '').trim() || String(borrower.name || '').trim().split(/\s+/)[0], referral.lender, referral.source),
     selectionSource: referral.agentSelectionSource === 'manual' ? 'manual' : 'auto',
@@ -457,6 +468,7 @@ export async function approveMockFubSend(input: {
   });
   // Load the original email only for a normal handoff; reengagement sends one note.
   let intakePromise: ReturnType<typeof readIntakeForHandoff> | undefined;
+  let summaryPromise: ReturnType<typeof summarizeFubReferralNotes> | undefined;
   const originalIntake = () => {
     if (!live || !loaded.inboundMessageId) return null;
     intakePromise ??= readIntakeForHandoff(loaded.inboundMessageId).catch(() => {
@@ -468,9 +480,25 @@ export async function approveMockFubSend(input: {
     ...baseClient,
     populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
       const intake = await originalIntake();
-      return baseClient.populateFields({ ...operation, fields: intake ? { ...intake.fields, ...operation.fields } : operation.fields });
+      const mcTag = intake ? extractFubMcTag(intake.fields) : null;
+      return baseClient.populateFields({
+        ...operation,
+        fields: intake ? { ...intake.fields, ...operation.fields } : operation.fields,
+        ...(mcTag ? { tags: Array.from(new Set([...(operation.tags ?? []), mcTag])) } : {}),
+      });
     },
+    startAuditPlaybook: live
+      ? (operation: { personId: number; operationKey: string }) => ensureFubAuditPlaybook({
+        personId: operation.personId,
+        referralId: loaded.referralId,
+        actorId: input.actorId,
+      })
+      : baseClient.startAuditPlaybook,
     addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
+      if (live && operation.note.key === loaded.referralNotesSummary.key) {
+        summaryPromise ??= summarizeFubReferralNotes(loaded.referralNotesSummary);
+        return baseClient.addNote({ ...operation, note: await summaryPromise });
+      }
       const intake = operation.note.key === note.key ? await originalIntake() : null;
       return baseClient.addNote({ ...operation, note: intake ? { ...operation.note, label: 'Original Referrio intake email', body: intake.note } : operation.note });
     },
@@ -489,11 +517,13 @@ export async function approveMockFubSend(input: {
         selectionSource: loaded.selectionSource,
         fubUserId: loaded.fubUserId,
         tags: loaded.tags,
+        startAuditPlaybook: loaded.startAuditPlaybook,
         existingPersonId: loaded.existingPersonId,
         intakeFields: loaded.intakeFields,
         leadSource: loaded.leadSource,
         assignedLenderId: AFC_FUB_LENDER_ID,
         mortgageConsultantNote: loaded.mortgageConsultantNote,
+        referralNotesSummary: loaded.referralNotesSummary,
         allowReengagement: loaded.allowReengagement,
         reengagementNote: loaded.reengagementNote,
         note,

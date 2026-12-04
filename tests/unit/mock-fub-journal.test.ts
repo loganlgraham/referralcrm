@@ -44,4 +44,27 @@ describe('mock FUB step journal', () => {
       ),
     ).toBe('success');
   });
+
+  it('adds the audit playbook only when requested and requires its completion', () => {
+    const steps = createMockFubSteps('run-1', 'ref-1', true);
+    expect(steps.map((step) => step.name)).toEqual(['resolve_customer', 'assign_agent', 'populate_fields', 'add_note', 'start_automation']);
+    expect(steps[4].operationKey).toBe('run-1:ref-1:start_automation');
+    steps.slice(0, 4).forEach((step) => { step.status = 'succeeded'; });
+    expect(summarizeMockFubSteps(steps)).toBe('pending');
+    expect(nextRunnableMockFubStep(steps)?.name).toBe('start_automation');
+    steps[4].status = 'succeeded';
+    expect(summarizeMockFubSteps(steps)).toBe('success');
+    steps[4].status = 'skipped';
+    expect(summarizeMockFubSteps(steps)).toBe('success');
+  });
+
+  it('does not report success for incomplete, duplicate, or misordered step sets', () => {
+    const steps = withStatuses(['succeeded', 'succeeded', 'succeeded', 'succeeded']);
+    expect(summarizeMockFubSteps([])).toBe('pending');
+    expect(summarizeMockFubSteps(steps.slice(0, 3))).toBe('pending');
+    expect(summarizeMockFubSteps([steps[0], steps[1], steps[2], steps[2]])).toBe('pending');
+    expect(summarizeMockFubSteps([steps[1], steps[0], steps[2], steps[3]])).toBe('pending');
+    const auditStep = { ...createMockFubSteps('run-1', 'ref-1', true)[4], status: 'succeeded' as const };
+    expect(summarizeMockFubSteps([steps[0], steps[1], steps[2], auditStep])).toBe('pending');
+  });
 });

@@ -422,7 +422,7 @@ async function runBrowserFlow(
     ok:
       partialAttempt?.status === 'success' &&
       partialAttempt?.steps?.map((step: { attempts?: number }) => step.attempts).join(',') ===
-        '1,1,2,1',
+        '1,1,2,1,1',
     detail: `status=${partialAttempt?.status} attempts=${partialAttempt?.steps?.map((step: { attempts?: number }) => step.attempts).join(',')}`,
   });
 
