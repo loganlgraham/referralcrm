@@ -1,3 +1,6 @@
+import { REFERRAL_TIMELINE_OPTIONS } from '@/constants/referrals';
+import { formatCurrencyWhole, formatPhoneNumber } from '@/utils/formatters';
+
 export type AgentFubMapping = {
   agentId: string;
   fubUserId: number;
@@ -114,6 +117,46 @@ export function mergeEmptyFubFields(
   return merged;
 }
 
+const intakeSummaryLabels: Readonly<Record<string, string>> = {
+  firstName: 'First Name',
+  lastName: 'Last Name',
+  borrowerEmail: 'Borrower Email',
+  borrowerPhone: 'Borrower Phone',
+  clientType: 'Client Type',
+  timeline: 'Timeline',
+  referrioSource: 'Source',
+  endorser: 'Endorser',
+  mortgageConsultant: 'Mortgage Consultant',
+  propertyAddress: 'Property Address',
+  propertyCity: 'Property City',
+  propertyState: 'Property State',
+  propertyPostalCode: 'Property Postal Code',
+  estimatedPurchasePrice: 'Estimated Purchase Price',
+  preApprovalAmount: 'Pre-Approval Amount',
+  referrioLoanFileNumber: 'Loan File Number',
+  referrioLookingInZip: 'Looking in Zip',
+  referrioBorrowerCurrentAddress: 'Borrower Current Address',
+  referrioLoanType: 'Loan Type',
+  referrioStageOnTransfer: 'Stage on Transfer',
+  initialNotes: 'Initial Notes',
+};
+
+function formatIntakeSummaryValue(key: string, value: string): string {
+  if (value.toLowerCase() === 'n/a') return 'N/A';
+  if (key === 'timeline') {
+    return REFERRAL_TIMELINE_OPTIONS.find(option => option.value === value)?.label ?? value;
+  }
+  if (key === 'borrowerPhone') {
+    const digits = value.replace(/\D/g, '');
+    return formatPhoneNumber(digits.length === 11 && digits.startsWith('1') ? digits.slice(1) : value);
+  }
+  if (key === 'estimatedPurchasePrice' || key === 'preApprovalAmount') {
+    const dollars = Number(value.replace(/[$,]/g, ''));
+    return Number.isFinite(dollars) ? formatCurrencyWhole(dollars * 100) : value;
+  }
+  return value;
+}
+
 export function buildFubIntakeSummary(input: {
   referralId: string;
   customerName: string;
@@ -121,20 +164,34 @@ export function buildFubIntakeSummary(input: {
   selectionSource: 'auto' | 'manual';
   fields: Readonly<Record<string, string>>;
 }): MockFubNoteInput {
-  const selectionLabel =
-    input.selectionSource === 'manual'
-      ? `${input.selectedAgentName} (manual override)`
-      : input.selectedAgentName;
-  const fieldLines = Object.entries(input.fields)
-    .map(([key, value]) => `${key}: ${value}`)
-    .join('\n');
+  const fields = { ...input.fields };
+  fields.referrioLookingInZip = Array.from(new Set(
+    [fields.referrioLookingInZip, fields.referrioLookingInZips]
+      .filter(Boolean).flatMap(value => value.split(/[,\s]+/)).filter(Boolean),
+  )).join(', ');
+  delete fields.referrioLookingInZips;
+  delete fields.agent;
+
+  // Keep Source and Endorser together regardless of the payload's field order.
+  const orderedKeys = [
+    ...Object.keys(intakeSummaryLabels),
+    ...Object.keys(fields).filter(key => !(key in intakeSummaryLabels)),
+  ];
+  const fieldLines = orderedKeys.flatMap(key => {
+    const value = fields[key]?.trim();
+    if (!value) return [];
+    const label = intakeSummaryLabels[key] ?? key.replace(/^referrio/, '')
+      .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
+      .replace(/_/g, ' ').replace(/\b[a-z]/g, letter => letter.toUpperCase());
+    return [`${label}: ${formatIntakeSummaryValue(key, value)}`];
+  }).join('\n');
   return {
     key: `referrio-aha-intake:${input.referralId}`,
     label: 'Referrio AHA intake summary',
     referralUrl: `https://referrio.app/referrals/${input.referralId}`,
     body: [
       `Customer: ${input.customerName}`,
-      `Selected agent: ${selectionLabel}`,
+      `Assigned Agent: ${input.selectedAgentName.trim()}`,
       fieldLines,
     ]
       .filter(Boolean)
