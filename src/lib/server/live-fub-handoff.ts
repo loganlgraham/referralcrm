@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { getVercelOidcToken } from '@vercel/functions/oidc';
 
 import type { AutomationList, FubEnrollment } from '@/lib/fub/automations';
+import type { FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 import { cleanFubIntakeBody } from '@/lib/fub/intake-note';
 import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
 import { trustedIntelligenceUrl } from '@/lib/intelligence/remote';
@@ -116,7 +117,12 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
       return result;
     },
     populateFields: async (input) => {
-      const result = await perform<{ populated: string[]; preserved: string[]; tags?: string[] }>('populate_fields', input);
+      const result = await perform<{ populated: string[]; preserved: string[]; tags?: string[]; customFields?: FubContactCustomFields }>('populate_fields', input);
+      if (input.customFields && Object.entries(input.customFields).some(([key, value]) =>
+        result.customFields?.[key as keyof FubContactCustomFields] !== value,
+      )) {
+        throw new MockFubOperationError('definitive', 'fub_custom_fields_unconfirmed', 'Follow Up Boss did not confirm the mortgage consultant or out-of-state agent fields. Retry the send.');
+      }
       if (input.tags?.some(tag => !result.tags?.includes(tag))) {
         throw new MockFubOperationError('definitive', 'fub_tags_unconfirmed', 'Follow Up Boss did not confirm the mortgage consultant tag. Retry the send.');
       }

@@ -98,6 +98,22 @@ it('sends the MC acronym with intake fields and requires its confirmation', asyn
   await expect(createLiveFubClient(72).populateFields({ personId: 123, fields: {}, operationKey: 'legacy-fields' })).resolves.toMatchObject({ populated: [] });
 });
 
+it('sends partner custom fields separately and requires their confirmed stored values', async () => {
+  const customFields = { customMCFirst: 'Morgan', customMCEmail: 'mc@example.test', customOOSPhone: '970-555-0142' };
+  const input = { personId: 123, fields: { borrowerEmail: 'borrower@example.test' }, customFields, operationKey: 'fields' };
+  global.fetch = jest.fn(async () => Response.json({ populated: Object.keys(customFields), preserved: [], customFields }));
+
+  await expect(createLiveFubClient(72).populateFields(input)).resolves.toMatchObject({ customFields });
+  expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toMatchObject({ operation: 'populate_fields', input });
+
+  for (const receipt of [undefined, { ...customFields, customMCEmail: 'old@example.test' }]) {
+    global.fetch = jest.fn(async () => Response.json({ populated: Object.keys(customFields), preserved: [], customFields: receipt }));
+    await expect(createLiveFubClient(72).populateFields(input)).rejects.toMatchObject({
+      certainty: 'definitive', code: 'fub_custom_fields_unconfirmed',
+    });
+  }
+});
+
 it.each([
   { status: 403, code: undefined },
   { status: 403, code: 'invalid_signature' },

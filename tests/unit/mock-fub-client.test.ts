@@ -158,6 +158,27 @@ describe('persisted mock FUB client', () => {
     expect(repository.people[0].fields).toEqual({ source: 'JasonR' });
   });
 
+  it('updates explicit MC fields while preserving omitted OOS fields, borrower contact data, and ordinary populated fields', async () => {
+    const repository = createPersonRepository();
+    const client = createMockFubClient({ fixtureRunId: 'fixture-1', repository });
+    const { personId } = await client.resolveCustomer({
+      referralId: 'ref-1',
+      customer: { firstName: 'Taylor', lastName: 'Client', name: 'Taylor Client', email: 'borrower@example.test', phone: '720-555-0100' },
+      operationKey: 'resolve',
+    });
+    repository.people[0].fields = { source: 'Keep', customMCEmail: 'previous-mc@example.test', customOOSFirst: 'Existing Agent' };
+    const customFields = { customMCEmail: 'current-mc@example.test', customMCFirst: 'Morgan' };
+    const operation = { personId, fields: { source: 'Replace' }, customFields, operationKey: 'fixture-1:ref-1:populate_fields' };
+
+    expect(await client.populateFields(operation)).toMatchObject({ customFields });
+    expect(repository.people[0]).toMatchObject({
+      email: 'borrower@example.test', phone: '720-555-0100',
+      fields: { source: 'Keep', customMCEmail: 'current-mc@example.test', customMCFirst: 'Morgan', customOOSFirst: 'Existing Agent' },
+    });
+    expect(await client.populateFields(operation)).toMatchObject({ customFields });
+    expect(repository.people[0].operationKeys.filter(key => key === operation.operationKey)).toHaveLength(1);
+  });
+
   it('starts one mock audit enrollment and preserves unrelated work on repeated requests', async () => {
     const repository = createPersonRepository();
     const behavior = jest.fn();

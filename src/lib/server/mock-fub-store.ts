@@ -10,6 +10,7 @@ import type {
   MockFubPersonState,
 } from '@/lib/fub/mock-fub-client';
 import { createMockFubSteps } from '@/lib/fub/mock-fub-journal';
+import { isFubContactCustomField } from '@/lib/fub/contact-custom-fields';
 import { canUseMockFubFixture } from '@/lib/server/fixture-safety';
 import {
   FubSendAttempt,
@@ -257,7 +258,7 @@ export function createMongooseMockFubPersonRepository(): MockFubPersonRepository
       }
     },
 
-    async save(person) {
+    async save(person, customFields) {
       assertFixtureTarget();
       const operationKey = person.operationKeys.at(-1);
       if (!operationKey) throw new Error('Mock FUB operation key is required.');
@@ -281,7 +282,9 @@ export function createMongooseMockFubPersonRepository(): MockFubPersonRepository
         const fieldUpdates = Object.fromEntries(
           Object.entries(person.fields).map(([key, value]) => [
             `fields.${key}`,
-            {
+            isFubContactCustomField(key) && customFields?.[key]?.trim()
+              ? { $literal: customFields[key].trim() }
+              : {
               $cond: [
                 {
                   $gt: [

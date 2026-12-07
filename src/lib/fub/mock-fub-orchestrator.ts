@@ -4,6 +4,7 @@ import {
 } from '@/lib/fub/mock-fub-journal';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import type { FubAuditPlaybookResult } from '@/lib/fub/automations';
+import type { FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 import type {
   MockFubSendAttemptRecord,
   MockFubStepName,
@@ -31,6 +32,7 @@ export type MockFubApprovalInput = {
   leadSource?: 'AFC';
   existingPersonId: number | null;
   intakeFields: Record<string, string>;
+  customFields?: FubContactCustomFields;
   note: MockFubNoteInput;
   mortgageConsultantNote?: MockFubNoteInput | null;
   referralNotesSummary?: MockFubNoteInput;
@@ -58,9 +60,10 @@ export type MockFubClient = {
   populateFields(input: {
     personId: number;
     fields: Record<string, string>;
+    customFields?: FubContactCustomFields;
     tags?: string[];
     operationKey: string;
-  }): Promise<{ populated: string[]; preserved: string[]; tags?: string[] }>;
+  }): Promise<{ populated: string[]; preserved: string[]; tags?: string[]; customFields?: FubContactCustomFields }>;
   addNote(input: {
     personId: number;
     note: MockFubNoteInput;
@@ -161,10 +164,11 @@ async function executeStep(
         operationKey: step.operationKey,
       });
     case 'populate_fields':
-      if (reengagement) return { skipped: true, reason: 'reengagement' };
+      if (reengagement && !Object.keys(input.customFields ?? {}).length) return { skipped: true, reason: 'reengagement' };
       return client.populateFields({
         personId: requirePersonId(attempt),
-        fields: input.intakeFields,
+        fields: reengagement ? {} : input.intakeFields,
+        ...(input.customFields ? { customFields: input.customFields } : {}),
         operationKey: step.operationKey,
       });
     case 'add_note': {

@@ -78,3 +78,23 @@ it('retains the stored enrollment when another worker already performed the oper
   expect(result.automationEnrollments).toEqual([enrollment]);
   expect(result.operationKeys).toEqual(['previous:start_automation']);
 });
+
+it('overwrites only explicitly supplied custom fields while retaining concurrent values for omitted fields', async () => {
+  const customFields = { customMCFirst: '$literal-name', customMCEmail: 'current-mc@example.test' };
+  const person = {
+    fixtureRunId: 'run-1', personId: 501, referralId: approval.referralId, firstName: 'Test', lastName: 'Client',
+    email: 'borrower@example.test', phone: '720-555-0100', assignedUserId: 71,
+    fields: { ...customFields, customOOSFirst: 'Stale snapshot', source: 'Keep' }, notes: [],
+    operationKeys: ['run-1:ref-1:populate_fields'],
+  };
+  const update = jest.spyOn(MockFubPerson, 'findOneAndUpdate').mockReturnValue(leanResult(person));
+  await createMongooseMockFubPersonRepository().save(person, customFields);
+
+  const updates = (update.mock.calls[0][1] as Array<{ $set: Record<string, unknown> }>)[0].$set;
+  expect(updates['fields.customMCFirst']).toEqual({ $literal: '$literal-name' });
+  expect(updates['fields.customMCEmail']).toEqual({ $literal: 'current-mc@example.test' });
+  expect(updates['fields.customOOSFirst']).toMatchObject({ $cond: expect.any(Array) });
+  expect(updates['fields.source']).toMatchObject({ $cond: expect.any(Array) });
+  expect(updates).not.toHaveProperty('email');
+  expect(updates).not.toHaveProperty('phone');
+});

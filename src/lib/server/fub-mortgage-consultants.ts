@@ -66,7 +66,7 @@ type Consultant = {
 const normalize = (value: string) =>
   value.toLowerCase().replace(/[^a-z0-9]/g, '');
 
-function resolveMortgageConsultant(
+export function resolveMortgageConsultant(
   consultant: Consultant | null | undefined,
   source?: string | null,
 ): { name: string; email: string; phone: string } | null {
@@ -92,7 +92,7 @@ function resolveMortgageConsultant(
     digits.length === 10
       ? `${digits.slice(0, 3)}-${digits.slice(3, 6)}-${digits.slice(6)}`
       : '';
-  return { name: contact?.name || name || 'Not provided', email: contact?.email || email || 'Not provided', phone: phone || 'Not provided' };
+  return { name: contact?.name || name, email: contact?.email || email, phone };
 }
 
 export function buildMortgageConsultantNote(
@@ -105,7 +105,7 @@ export function buildMortgageConsultantNote(
   return {
     key: `referrio-mortgage-consultant:${referralId}`,
     label: 'Mortgage consultant contact information',
-    body: `Mortgage consultant: ${contact.name}\nEmail: ${contact.email}\nPhone: ${contact.phone}`,
+    body: `Mortgage consultant: ${contact.name || 'Not provided'}\nEmail: ${contact.email || 'Not provided'}\nPhone: ${contact.phone || 'Not provided'}`,
   };
 }
 
@@ -116,7 +116,7 @@ export function buildFubReengagementNote(
   source?: string | null,
 ): MockFubNoteInput | null {
   const contact = resolveMortgageConsultant(consultant, source);
-  if (!contact || !firstName.trim() || Object.values(contact).includes('Not provided')) return null;
+  if (!contact || !firstName.trim() || Object.values(contact).some((value) => !value)) return null;
   return {
     key: `referrio-reengagement:${referralId}`,
     label: 'Reengaged with AFC',

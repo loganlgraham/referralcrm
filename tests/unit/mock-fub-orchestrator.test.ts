@@ -143,6 +143,59 @@ describe('mock FUB approval orchestrator', () => {
     expect(client.addNote).toHaveBeenCalledTimes(1);
   });
 
+  it.each([null, 501])('updates MC fields on reengagement without sending intake fields or restarting automations (link %s)', async existingPersonId => {
+    const repository = createRepository();
+    const customFields = { customMCFirst: 'Morgan', customMCEmail: 'mc@example.test' };
+    const note = { key: 'reengagement', label: 'Reengaged with AFC', body: 'Current MC details' };
+    const client = successfulClient({
+      resolveCustomer: jest.fn(async () => ({ personId: 501, created: false })),
+      assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })),
+    });
+    const input = { ...approval, existingPersonId, customFields, allowReengagement: true, startAuditPlaybook: true, reengagementNote: note };
+
+    const result = await runMockFubApproval(input, { repository, client });
+    expect(result.status).toBe('success');
+    expect(client.populateFields).toHaveBeenCalledWith({
+      personId: 501, fields: {}, customFields, operationKey: expect.any(String),
+    });
+    expect(result.steps.find(step => step.name === 'populate_fields')?.status).toBe('succeeded');
+    expect(client.startAuditPlaybook).not.toHaveBeenCalled();
+    expect(client.addNote).toHaveBeenCalledWith(expect.objectContaining({ note }));
+
+    await runMockFubApproval(input, { repository, client });
+    expect(client.populateFields).toHaveBeenCalledTimes(1);
+    expect(client.addNote).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([null, 501])('passes custom fields for new and linked ordinary handoffs (%s)', async existingPersonId => {
+    const client = successfulClient();
+    const customFields = { customMCEmail: 'mc@example.test', customOOSEmail: 'agent@example.test' };
+    const result = await runMockFubApproval({ ...approval, existingPersonId, customFields }, { repository: createRepository(), client });
+    expect(result.status).toBe('success');
+    expect(client.populateFields).toHaveBeenCalledWith(expect.objectContaining({ fields: approval.intakeFields, customFields }));
+    if (existingPersonId) expect(client.resolveCustomer).not.toHaveBeenCalled();
+    else expect(client.resolveCustomer).toHaveBeenCalledTimes(1);
+  });
+
+  it('retries a rejected custom-field update without repeating assignment or a completed send', async () => {
+    const repository = createRepository();
+    const customFields = { customMCFirst: 'Morgan' };
+    const populateFields = jest.fn()
+      .mockRejectedValueOnce(new MockFubOperationError('definitive', 'fub_custom_fields_unconfirmed', 'Custom fields were not confirmed'))
+      .mockResolvedValue({ populated: ['customMCFirst'], preserved: [], customFields });
+    const client = successfulClient({ populateFields });
+    const input = { ...approval, customFields };
+
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('partial_failure');
+    expect(client.addNote).not.toHaveBeenCalled();
+    expect((await runMockFubApproval(input, { repository, client })).status).toBe('success');
+    await runMockFubApproval(input, { repository, client });
+    expect(client.resolveCustomer).toHaveBeenCalledTimes(1);
+    expect(client.assignAgent).toHaveBeenCalledTimes(1);
+    expect(populateFields).toHaveBeenCalledTimes(2);
+    expect(client.addNote).toHaveBeenCalledTimes(1);
+  });
+
   it('starts the AHA audit playbook after all three notes and does not repeat a completed send', async () => {
     const repository = createRepository();
     const client = successfulClient();

@@ -1,6 +1,7 @@
 import type { MockFubClient } from '@/lib/fub/mock-fub-orchestrator';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import { FUB_NEW_LEAD_AUDIT_PLAYBOOK, type FubEnrollment } from '@/lib/fub/automations';
+import { isFubContactCustomField, type FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 
 export type MockFubPersonState = {
   fixtureRunId: string;
@@ -31,7 +32,7 @@ export type MockFubPersonRepository = {
   ): Promise<MockFubPersonState | null>;
   nextPersonId(fixtureRunId: string): Promise<number>;
   create(person: MockFubPersonState): Promise<MockFubPersonState>;
-  save(person: MockFubPersonState): Promise<MockFubPersonState>;
+  save(person: MockFubPersonState, customFields?: FubContactCustomFields): Promise<MockFubPersonState>;
 };
 
 export type MockFubOperationName =
@@ -157,8 +158,13 @@ export function createMockFubClient(input: {
         input.fixtureRunId,
         operation.personId,
       );
+      const customEntries = Object.entries(operation.customFields ?? {})
+        .filter(([key, value]) => isFubContactCustomField(key) && value.trim());
+      const customReceipt = (saved: MockFubPersonState) => operation.customFields
+        ? { customFields: Object.fromEntries(customEntries.map(([key]) => [key, saved.fields[key]])) as FubContactCustomFields }
+        : {};
       if (hasOperation(person, operation.operationKey)) {
-        return { populated: [], preserved: Object.keys(operation.fields), ...(operation.tags ? { tags: person.tags ?? [] } : {}) };
+        return { populated: [], preserved: [...Object.keys(operation.fields), ...customEntries.map(([key]) => key)], ...customReceipt(person), ...(operation.tags ? { tags: person.tags ?? [] } : {}) };
       }
       await notify(
         input.behavior,
@@ -169,6 +175,7 @@ export function createMockFubClient(input: {
       const populated: string[] = [];
       const preserved: string[] = [];
       for (const [key, value] of Object.entries(operation.fields)) {
+        if (operation.customFields && isFubContactCustomField(key)) continue;
         if (person.fields[key]?.trim()) {
           preserved.push(key);
         } else {
@@ -176,16 +183,24 @@ export function createMockFubClient(input: {
           populated.push(key);
         }
       }
+      for (const [key, value] of customEntries) {
+        if (person.fields[key] === value.trim()) {
+          preserved.push(key);
+        } else {
+          person.fields[key] = value.trim();
+          populated.push(key);
+        }
+      }
       if (operation.tags) person.tags = Array.from(new Set([...(person.tags ?? []), ...operation.tags]));
       person.operationKeys.push(operation.operationKey);
-      await input.repository.save(person);
+      const saved = await input.repository.save(person, operation.customFields);
       await notify(
         input.behavior,
         'populate_fields',
         'after',
         operation.operationKey,
       );
-      return { populated, preserved, ...(operation.tags ? { tags: person.tags ?? [] } : {}) };
+      return { populated, preserved, ...customReceipt(saved), ...(operation.tags ? { tags: saved.tags ?? [] } : {}) };
     },
 
     async addNote(operation) {

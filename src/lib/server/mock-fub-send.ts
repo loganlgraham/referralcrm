@@ -1,7 +1,8 @@
 import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
 import { createLiveFubClient, getFubAgentChoices, liveFubEnabled, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
 import { createHash } from 'node:crypto';
-import { buildFubReengagementNote, buildMortgageConsultantNote } from '@/lib/server/fub-mortgage-consultants';
+import { buildFubReengagementNote, buildMortgageConsultantNote, resolveMortgageConsultant } from '@/lib/server/fub-mortgage-consultants';
+import { buildFubContactCustomFields, type FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import { buildReferralNotesSummary, summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
 import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
@@ -104,6 +105,7 @@ type LoadedApproval = {
   existingPersonId: number | null;
   status: string;
   intakeFields: Record<string, string>;
+  customFields: FubContactCustomFields;
   leadSource?: 'AFC';
   mortgageConsultantNote: MockFubNoteInput | null;
   referralNotesSummary: MockFubNoteInput;
@@ -170,7 +172,7 @@ async function loadApproval(
       'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes notes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
     )
     .populate('lender', 'name email phone')
-    .populate('assignedAgent buySideAgent sellSideAgent', 'name ahaDesignation')
+    .populate('assignedAgent buySideAgent sellSideAgent', 'name email phone ahaDesignation')
     .lean<Record<string, any> | null>();
   if (!referral || referral.deletedAt) {
     return serviceError(404, 'not_found', 'Referral not found.');
@@ -259,6 +261,15 @@ async function loadApproval(
       typeof customerLink?.fubPersonId === 'number' ? customerLink.fubPersonId : null,
     status: String(referral.clientType === 'Both' ? referral.buyStatus ?? referral.status : referral.status),
     inboundMessageId: referral.inboundEmail?.messageId,
+    customFields: buildFubContactCustomFields({
+      route,
+      mortgageConsultant: resolveMortgageConsultant(referral.lender, referral.source),
+      outOfStateAgent: selectedAgent && typeof selectedAgent === 'object' ? {
+        name: 'name' in selectedAgent && typeof selectedAgent.name === 'string' ? selectedAgent.name : null,
+        email: 'email' in selectedAgent && typeof selectedAgent.email === 'string' ? selectedAgent.email : null,
+        phone: 'phone' in selectedAgent && typeof selectedAgent.phone === 'string' ? selectedAgent.phone : null,
+      } : null,
+    }),
     intakeFields: {
       ...Object.fromEntries(Object.entries({
         firstName: borrower.firstName || String(borrower.name || '').split(/\s+/)[0],
@@ -466,7 +477,7 @@ export async function approveMockFubSend(input: {
     repository: createMongooseMockFubPersonRepository(),
     behavior: fixtureBehavior(loaded.referralId),
   });
-  // Load the original email only for a normal handoff; reengagement sends one note.
+  // A reengagement updates only explicit contact fields and its dedicated note.
   let intakePromise: ReturnType<typeof readIntakeForHandoff> | undefined;
   let summaryPromise: ReturnType<typeof summarizeFubReferralNotes> | undefined;
   const originalIntake = () => {
@@ -479,7 +490,7 @@ export async function approveMockFubSend(input: {
   const client = {
     ...baseClient,
     populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
-      const intake = await originalIntake();
+      const intake = Object.keys(operation.fields).length ? await originalIntake() : null;
       const mcTag = intake ? extractFubMcTag(intake.fields) : null;
       return baseClient.populateFields({
         ...operation,
@@ -520,6 +531,7 @@ export async function approveMockFubSend(input: {
         startAuditPlaybook: loaded.startAuditPlaybook,
         existingPersonId: loaded.existingPersonId,
         intakeFields: loaded.intakeFields,
+        customFields: loaded.customFields,
         leadSource: loaded.leadSource,
         assignedLenderId: AFC_FUB_LENDER_ID,
         mortgageConsultantNote: loaded.mortgageConsultantNote,

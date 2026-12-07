@@ -188,6 +188,49 @@ describe('mock FUB approval preview service', () => {
     }
   });
 
+  it.each([
+    { channel: 'AHA', designation: 'AHA_OOS', clientType: 'Buyer', includesOos: false },
+    { channel: 'AHA_OOS', designation: 'AHA', clientType: 'Buyer', includesOos: true },
+    { channel: 'AHA_OOS', designation: 'AHA', clientType: 'Seller', includesOos: true },
+  ])('maps current contacts for $channel / $clientType using the referral route', async ({ channel, designation, clientType, includesOos }) => {
+    const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+    const referralId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
+    const agentId = 'cccccccccccccccccccccccc';
+    const session = { user: { id: actorId, role: 'admin' }, expires: '' } as const;
+    const routedAgent = { _id: agentId, name: 'Jordan van Buren', email: 'agent@example.test', phone: '(970) 555-0142', ahaDesignation: designation };
+    const referralQuery = referralChain({
+      org: 'AHA', status: 'Paired', clientType, inboundEmail: { channel, messageId: 'archived-intake' },
+      source: 'JasonCr', lender: { name: 'Morgan Consultant', email: 'mc@example.test', phone: '+1 (303) 555-0101' },
+      borrower: { name: 'Taylor Client', email: 'borrower@example.test', phone: '720-555-0100' },
+      ...(clientType === 'Seller' ? { sellSideAgent: routedAgent } : { buySideAgent: routedAgent }),
+      assignedAgent: { _id: 'dddddddddddddddddddddddd', name: 'Old Assignment', email: 'old-agent@example.test', phone: '303-555-0199' },
+    });
+    referralFind.mockReturnValue(referralQuery);
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (getFubAgentChoices as jest.Mock).mockResolvedValue([{ id: 72, name: 'Kristen Truong' }]);
+    (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', userId: actorId, access: { ok: true } });
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    (readIntakeForHandoff as jest.Mock).mockResolvedValue({ fields: { Source: 'JasonCr' }, note: 'Original intake' });
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
+
+    await expect(sendOnPair(referralId, session, agentId)).resolves.toMatchObject({ sent: true });
+    const [handoff, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
+    expect(handoff.customFields).toEqual({
+      customMCFirst: 'Morgan', customMCLast: 'Consultant', customMCEmail: 'mc@example.test', customMCPhone: '303-555-0101',
+      ...(includesOos ? {
+        customOOSFirst: 'Jordan', customOOSLast: 'van Buren', customOOSEmail: 'agent@example.test', customOOSPhone: '970-555-0142',
+      } : {}),
+    });
+    const populatedAgentColumns = referralQuery.select.mock.results[0].value.populate.mock.calls
+      .find(([path]: [string]) => path.includes('assignedAgent'))?.[1];
+    expect(populatedAgentColumns).toMatch(/\bemail\b/);
+    expect(populatedAgentColumns).toMatch(/\bphone\b/);
+    expect(handoff.intakeFields).toMatchObject({ borrowerEmail: 'borrower@example.test', borrowerPhone: '720-555-0100' });
+    await dependencies.client.populateFields({ personId: 42, fields: handoff.intakeFields, customFields: handoff.customFields, operationKey: 'fields' });
+    expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({ customFields: handoff.customFields }));
+  });
+
   it.each(['AHA', 'AHA_OOS'])('prepares a separate visible-notes summary for %s and summarizes only when sending it', async channel => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const agentId = 'cccccccccccccccccccccccc';
@@ -301,7 +344,7 @@ describe('mock FUB approval preview service', () => {
     expect(runMockFubApproval).toHaveBeenCalledTimes(1);
   });
 
-  it('sends the reengagement note without loading the original email and confirms the agent was kept', async () => {
+  it('sends MC fields and the reengagement note without loading the original email or changing the agent', async () => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const agentId = 'cccccccccccccccccccccccc';
     const session = { user: { id: actorId, role: 'admin' }, expires: '' } as const;
@@ -316,12 +359,16 @@ describe('mock FUB approval preview service', () => {
     }));
     (runMockFubApproval as jest.Mock).mockImplementationOnce(async (input, dependencies) => {
       expect(input.allowReengagement).toBe(true);
+      await dependencies.client.populateFields({ personId: 42, fields: {}, customFields: input.customFields, operationKey: 'fields' });
       await dependencies.client.addNote({ personId: 42, note: input.reengagementNote, operationKey: 'reengagement' });
       return { status: 'success', personId: 42, steps: [{ name: 'assign_agent', result: { assignmentPreserved: true } }] };
     });
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true, message: expect.stringContaining('current agent was kept') });
     expect(readIntakeForHandoff).not.toHaveBeenCalled();
-    expect(liveClient.populateFields).not.toHaveBeenCalled();
+    expect(liveClient.populateFields).toHaveBeenCalledWith({
+      personId: 42, fields: {}, operationKey: 'fields',
+      customFields: { customMCFirst: 'Chris', customMCLast: 'Leo', customMCEmail: 'christopher.leo@americanfinancing.net', customMCPhone: '720-213-3005' },
+    });
     expect(summarizeFubReferralNotes).not.toHaveBeenCalled();
     expect(ensureFubAuditPlaybook).not.toHaveBeenCalled();
     expect(liveClient.addNote).toHaveBeenCalledTimes(1);
