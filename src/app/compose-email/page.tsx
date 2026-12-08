@@ -2,7 +2,7 @@
 
 import { Suspense, useCallback, useEffect, useState } from 'react';
 import { useSearchParams } from 'next/navigation';
-import { buildGmailComposeUrl } from '@/utils/gmail';
+import { buildOutlookComposeUrl } from '@/utils/outlook';
 
 type CopyState = 'copying' | 'copied' | 'failed';
 
@@ -15,29 +15,36 @@ function ComposeEmailContent() {
 
   const [copyState, setCopyState] = useState<CopyState>('copying');
 
-  const gmailUrl = buildGmailComposeUrl(to, { cc, subject });
+  const outlookUrl = buildOutlookComposeUrl(to, { cc, subject });
 
   const copyBody = useCallback(async () => {
     try {
       await navigator.clipboard.writeText(body);
       setCopyState('copied');
+      return true;
     } catch {
       setCopyState('failed');
+      return false;
     }
-  }, [body]);
+  }, [body, setCopyState]);
 
   // Auto-copy on mount and redirect after a short delay
   useEffect(() => {
+    let cancelled = false;
     let redirectTimer: ReturnType<typeof setTimeout>;
 
-    copyBody().then(() => {
+    Promise.resolve().then(() => !cancelled && copyBody()).then((copied) => {
+      if (!copied || cancelled) return;
       redirectTimer = setTimeout(() => {
-        window.location.href = gmailUrl;
+        window.location.href = outlookUrl;
       }, 1200);
     });
 
-    return () => clearTimeout(redirectTimer);
-  }, [copyBody, gmailUrl]);
+    return () => {
+      cancelled = true;
+      clearTimeout(redirectTimer);
+    };
+  }, [copyBody, outlookUrl]);
 
   return (
     <main className="flex min-h-[60vh] items-center justify-center bg-surface-subtle px-4 py-12">
@@ -65,14 +72,14 @@ function ComposeEmailContent() {
               </div>
               <h1 className="text-2xl font-semibold text-foreground">Email body copied!</h1>
               <p className="text-sm text-foreground-muted">
-                Opening Gmail… Just paste <kbd className="rounded border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-xs">⌘V</kbd> into the compose window.
+                Opening Outlook… Just paste <kbd className="rounded border border-border bg-surface-muted px-1.5 py-0.5 font-mono text-xs">⌘V</kbd> into the compose window.
               </p>
               <div className="pt-2">
                 <a
-                  href={gmailUrl}
+                  href={outlookUrl}
                   className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover"
                 >
-                  Open Gmail Compose
+                  Open Outlook
                 </a>
               </div>
             </>
@@ -87,7 +94,7 @@ function ComposeEmailContent() {
               </div>
               <h1 className="text-2xl font-semibold text-foreground">Couldn&apos;t auto-copy</h1>
               <p className="text-sm text-foreground-muted">
-                Click below to copy the email body, then open Gmail to compose.
+                Click below to copy the email body, then open Outlook to compose.
               </p>
               <div className="flex items-center justify-center gap-3 pt-2">
                 <button
@@ -97,10 +104,10 @@ function ComposeEmailContent() {
                   Copy Email Body
                 </button>
                 <a
-                  href={gmailUrl}
+                  href={outlookUrl}
                   className="inline-flex items-center justify-center rounded-md bg-primary px-4 py-2 text-sm font-semibold text-white shadow-sm transition hover:bg-primary-hover"
                 >
-                  Open Gmail Compose
+                  Open Outlook
                 </a>
               </div>
             </>
