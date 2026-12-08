@@ -507,7 +507,9 @@ export async function approveMockFubSend(input: {
       : baseClient.startAuditPlaybook,
     addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
       if (live && operation.note.key === loaded.referralNotesSummary.key) {
-        summaryPromise ??= summarizeFubReferralNotes(loaded.referralNotesSummary);
+        const clientName = [loaded.intakeFields.firstName, loaded.intakeFields.lastName]
+          .filter(Boolean).join(' ').trim() || null;
+        summaryPromise ??= summarizeFubReferralNotes(loaded.referralNotesSummary, clientName);
         return baseClient.addNote({ ...operation, note: await summaryPromise });
       }
       const intake = operation.note.key === note.key ? await originalIntake() : null;

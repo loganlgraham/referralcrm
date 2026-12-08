@@ -231,7 +231,11 @@ describe('mock FUB approval preview service', () => {
     expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({ customFields: handoff.customFields }));
   });
 
-  it.each(['AHA', 'AHA_OOS'])('prepares a separate visible-notes summary for %s and summarizes only when sending it', async channel => {
+  it.each(['AHA', 'AHA_OOS'].flatMap(channel => [
+    { channel, borrower: { name: 'Taylor Client' }, clientName: 'Taylor Client' },
+    { channel, borrower: { firstName: 'Taylor', lastName: 'Client' }, clientName: 'Taylor Client' },
+    { channel, borrower: {}, clientName: null },
+  ]))('summarizes visible notes for $channel with client $clientName only when sending', async ({ channel, borrower, clientName }) => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const agentId = 'cccccccccccccccccccccccc';
     const session = { user: { id: actorId, role: 'admin' }, expires: '' } as const;
@@ -242,11 +246,11 @@ describe('mock FUB approval preview service', () => {
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     const referralQuery = referralChain({
       org: 'AHA', status: 'Paired', inboundEmail: { channel },
-      borrower: { name: 'Taylor Client' },
+      borrower,
       buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
       initialNotes: 'Legacy private note',
       notes: [
-        { content: 'Visible client preferences' },
+        { content: 'Client needs help with a FSBO contract.', authorName: 'Kristen Truong' },
         { content: 'Private details', hiddenFromAgent: true },
         { content: 'Follow up Friday', hiddenFromMc: true },
       ],
@@ -256,13 +260,13 @@ describe('mock FUB approval preview service', () => {
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true });
     expect(referralQuery.select).toHaveBeenCalledWith(expect.stringContaining(' notes '));
     const [handoff, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
-    expect(handoff.referralNotesSummary.body).toContain('Visible client preferences');
+    expect(handoff.referralNotesSummary.body).toContain('Note author: Kristen Truong\n• Client needs help with a FSBO contract.');
     expect(handoff.referralNotesSummary.body).toContain('Follow up Friday');
     expect(handoff.referralNotesSummary.body).not.toMatch(/Private details|Legacy private/);
     expect(handoff.mortgageConsultantNote.body).toBe('Mortgage consultant contact information has not been provided.');
     expect(summarizeFubReferralNotes).not.toHaveBeenCalled();
     await dependencies.client.addNote({ personId: 42, note: handoff.referralNotesSummary, operationKey: 'summary' });
-    expect(summarizeFubReferralNotes).toHaveBeenCalledWith(handoff.referralNotesSummary);
+    expect(summarizeFubReferralNotes).toHaveBeenCalledWith(handoff.referralNotesSummary, clientName);
     expect(liveClient.addNote).toHaveBeenCalledWith(expect.objectContaining({ note: handoff.referralNotesSummary }));
     expect(readIntakeForHandoff).not.toHaveBeenCalled();
   });
