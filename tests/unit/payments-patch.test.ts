@@ -1,3 +1,4 @@
+import { PATCH as patchHandler, DELETE as deleteHandler } from '@/app/api/payments/route';
 import { getCurrentSession } from '@/lib/auth';
 import { connectMongo } from '@/lib/mongoose';
 import { Payment } from '@/models/payment';
@@ -8,8 +9,7 @@ import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/em
 import { createAdminNotifications } from '@/lib/server/notifications';
 import { getReferralAppBaseUrl } from '@/lib/referral-links';
 import { logReferralActivity } from '@/lib/server/activities';
-
-let patchHandler: typeof import('@/app/api/payments/route').PATCH;
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 
 jest.mock('next/server', () => {
   class MockNextResponse {
@@ -90,6 +90,10 @@ jest.mock('@/lib/server/activities', () => ({
   logReferralActivity: jest.fn(),
 }));
 
+jest.mock('@/lib/server/closing-task-reconciler', () => ({
+  reconcileClosingAdminTasks: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock('@/lib/server/audit', () => ({
   resolveAuditActorId: jest.fn(),
 }));
@@ -125,6 +129,7 @@ const mockedCreateAdminNotifications = createAdminNotifications as jest.MockedFu
 >;
 const mockedGetReferralAppBaseUrl = getReferralAppBaseUrl as jest.MockedFunction<typeof getReferralAppBaseUrl>;
 const mockedLogReferralActivity = logReferralActivity as jest.MockedFunction<typeof logReferralActivity>;
+const mockedReconcileClosingAdminTasks = jest.mocked(reconcileClosingAdminTasks);
 let referralDoc: any;
 
 const makeRequest = (body: Record<string, unknown>) =>
@@ -133,10 +138,6 @@ const makeRequest = (body: Record<string, unknown>) =>
   } as any);
 
 describe('Payments PATCH outside-agent normalization', () => {
-  beforeAll(async () => {
-    ({ PATCH: patchHandler } = await import('@/app/api/payments/route'));
-  });
-
   beforeEach(() => {
     jest.clearAllMocks();
     mockedGetReferralAppBaseUrl.mockReturnValue('https://app.test');
@@ -198,6 +199,70 @@ describe('Payments PATCH outside-agent normalization', () => {
       updatedAt: new Date('2026-03-05T10:01:00.000Z'),
       closingDate: null,
     });
+  });
+
+  it('reconciles closing tasks for a date-only edit without changing referral status', async () => {
+    const closingDate = '2026-04-15T06:00:00.000Z';
+    const response = await patchHandler(makeRequest({ id: 'pay-1', closingDate }));
+
+    expect(response.status).toBe(200);
+    expect(referralDoc.status).toBe('Under Contract');
+    expect(mockedPaymentFindByIdAndUpdate).toHaveBeenCalledWith(
+      'pay-1',
+      expect.objectContaining({ closingDate }),
+      { new: true }
+    );
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
+      referralId: 'ref-1',
+      paymentId: 'pay-1',
+      actorId: 'admin-1',
+    });
+    expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(
+      referralDoc.save.mock.invocationCallOrder[0]
+    );
+  });
+
+  it('keeps a saved deal update successful when closing task reconciliation fails', async () => {
+    const failure = new Error('Task storage unavailable');
+    const errorLog = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+    mockedReconcileClosingAdminTasks.mockRejectedValueOnce(failure);
+    try {
+      const response = await patchHandler(makeRequest({
+        id: 'pay-1',
+        closingDate: '2026-04-15T06:00:00.000Z',
+      }));
+
+      expect(response.status).toBe(200);
+      expect(referralDoc.save).toHaveBeenCalled();
+      expect(errorLog).toHaveBeenCalledWith(
+        '[Admin Tasks] Failed to reconcile closing tasks after deal update:',
+        failure
+      );
+    } finally {
+      errorLog.mockRestore();
+    }
+  });
+
+  it('reconciles closing tasks after deleting a deal', async () => {
+    const deleteOne = jest.fn().mockResolvedValue(undefined);
+    mockedPaymentFindById.mockResolvedValueOnce({ referralId: 'ref-1', deleteOne });
+    mockedReferralFindById.mockReturnValueOnce({
+      select: jest.fn().mockReturnThis(),
+      populate: jest.fn().mockReturnThis(),
+      lean: jest.fn().mockResolvedValue(referralDoc),
+    });
+
+    const response = await deleteHandler(makeRequest({ id: 'pay-1' }));
+
+    expect(response.status).toBe(200);
+    expect(deleteOne).toHaveBeenCalled();
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
+      referralId: 'ref-1',
+      actorId: 'admin-1',
+    });
+    expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(
+      deleteOne.mock.invocationCallOrder[0]
+    );
   });
 
   it('nulls fee basis points and zeroes amounts when usedAssignedAgent becomes false', async () => {

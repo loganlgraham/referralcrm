@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState, type MouseEvent } from 'react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/cn';
+import { closingDateInputToIso, operationalClosingDay } from '@/lib/closing-day';
 import { inputFieldClasses } from '@/components/ui/input';
 import { selectFieldClasses, SegmentedToggle } from '@/components/ui/field-group';
 import {
@@ -159,7 +160,7 @@ function DealDetailsForm({
   const [propertyCity, setPropertyCity] = useState(initialDeal?.propertyCity ?? '');
   const [propertyState, setPropertyState] = useState(initialDeal?.propertyState ?? '');
   const [propertyPostalCode, setPropertyPostalCode] = useState(initialDeal?.propertyPostalCode ?? '');
-  const [closingDate, setClosingDate] = useState(() => isoToDateInput(initialDeal?.closingDate));
+  const [closingDate, setClosingDate] = useState(() => operationalClosingDay(initialDeal?.closingDate) ?? '');
   const [underContractDate, setUnderContractDate] = useState(() =>
     isoToDateInput(initialDeal?.underContractDate)
   );
@@ -306,7 +307,7 @@ function DealDetailsForm({
       propertyCity: propertyCity.trim(),
       propertyState: propertyState.trim().toUpperCase(),
       propertyPostalCode: propertyPostalCode.trim() || null,
-      closingDate: closingDate ? dateStringToLocalISO(closingDate) : null,
+      closingDate: closingDate ? closingDateInputToIso(closingDate) : null,
       underContractDate: resolvedUnderContractDate,
       usedAfc: side === 'sell' ? false : usedAfc,
       side

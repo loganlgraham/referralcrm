@@ -27,6 +27,7 @@ import {
   type TerminationResolvedStatus
 } from '@/components/referrals/terminate-confirmation-toast';
 import { cn } from '@/lib/cn';
+import { closingDateInputToIso, formatClosingDate, operationalClosingDay } from '@/lib/closing-day';
 import { Button } from '@/components/ui/button';
 import {
   DropdownMenu,
@@ -380,7 +381,7 @@ function DealCard({
   const [propertyCity, setPropertyCity] = useState(deal.propertyCity ?? '');
   const [propertyState, setPropertyState] = useState(deal.propertyState ?? '');
   const [propertyPostalCode, setPropertyPostalCode] = useState(deal.propertyPostalCode ?? '');
-  const [closingDate, setClosingDate] = useState(deal.closingDate ? deal.closingDate.slice(0, 10) : '');
+  const [closingDate, setClosingDate] = useState(() => operationalClosingDay(deal.closingDate) ?? '');
   const [underContractDate, setUnderContractDate] = useState(deal.underContractDate ? deal.underContractDate.slice(0, 10) : '');
   const [agentId, setAgentId] = useState(deal.agentId ?? deal.agent?.id ?? '');
   const [side, setSide] = useState<'buy' | 'sell'>(deal.side ?? 'buy');
@@ -417,7 +418,7 @@ function DealCard({
     setPropertyCity(deal.propertyCity ?? '');
     setPropertyState(deal.propertyState ?? '');
     setPropertyPostalCode(deal.propertyPostalCode ?? '');
-    setClosingDate(deal.closingDate ? deal.closingDate.slice(0, 10) : '');
+    setClosingDate(operationalClosingDay(deal.closingDate) ?? '');
     setUnderContractDate(deal.underContractDate ? deal.underContractDate.slice(0, 10) : '');
     // Properly handle agentId from either deal.agentId or deal.agent?.id
     const dealAgentId = deal.agentId ?? deal.agent?.id ?? null;
@@ -633,10 +634,10 @@ function DealCard({
     const isChangingToClosed = statusToSend === 'closed' && deal.status !== 'closed';
     const closingDateToSend = isChangingToClosed
       ? closingDate
-        ? dateStringToLocalISO(closingDate)
+        ? closingDateInputToIso(closingDate)
         : new Date().toISOString()
       : closingDate
-        ? dateStringToLocalISO(closingDate)
+        ? closingDateInputToIso(closingDate)
         : null;
     const success = await onUpdate(deal, {
       status: statusToSend,
@@ -829,8 +830,8 @@ function DealCard({
   const dateItems = [
     { label: 'Created', value: formatDateMST(deal.createdAt) },
     { label: 'Under contract', value: deal.underContractDate ? formatDateMST(deal.underContractDate) : '—' },
-    { label: 'Closing', value: deal.closingDate ? formatDateMST(deal.closingDate) : '—' },
-    ...(originalClosingDate ? [{ label: 'Original close', value: formatDateMST(originalClosingDate) }] : []),
+    { label: 'Closing', value: formatClosingDate(deal.closingDate) },
+    ...(originalClosingDate ? [{ label: 'Original close', value: formatClosingDate(originalClosingDate) }] : []),
   ];
 
   return (
@@ -1517,12 +1518,11 @@ export function ReferralDeals({
       setSubmitting(true);
       try {
         const statusToSend = viewerRole === 'admin' && markPaid ? 'paid' : status;
-        const closingDateToSend =
-          statusToSend === 'closed'
+        const closingDateToSend = closingDate
+          ? closingDateInputToIso(closingDate)
+          : statusToSend === 'closed'
             ? new Date().toISOString()
-            : closingDate
-              ? dateStringToLocalISO(closingDate)
-              : null;
+            : null;
         const response = await fetch('/api/payments', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },

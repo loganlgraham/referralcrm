@@ -22,6 +22,7 @@ import { createAdminNotifications } from '@/lib/server/notifications';
 import { maybeNotifyAdminsOnUpdateRequestResponse } from '@/lib/server/update-request-response';
 import { hasAhaOosAgentAttached } from '@/lib/server/auto-update-reminders';
 import { generateAndReconcileAdminTasks } from '@/lib/server/admin-task-reconciler';
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { mapReferralStatusToDealStatus } from '@/lib/server/referral-deal-status-mapper';
 import { resolveTerminationSnapshotUpdate } from '@/lib/server/terminated-deal-fee';
 import { type ReferralStatus } from '@/constants/referrals';
@@ -840,6 +841,18 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
   }
   if (shouldPersistReferralStatus || slaModified) {
     await referral.save();
+  }
+
+  // A deal on one side may change while the referral's overall status stays the same.
+  if (shouldPersistReferralStatus || createdDeal || syncedDeal) {
+    const changedDeal = createdDeal ?? syncedDeal;
+    await reconcileClosingAdminTasks({
+      referralId: referral._id.toString(),
+      paymentId: changedDeal?._id ? String(changedDeal._id) : undefined,
+      actorId: session.user.id,
+    }).catch((error) => {
+      console.error('[Admin Tasks] Failed to reconcile closing tasks after referral status update:', error);
+    });
   }
 
   if (contactPairedAt) await recordContactTiming(referral._id, contactPairedAt, now, true);

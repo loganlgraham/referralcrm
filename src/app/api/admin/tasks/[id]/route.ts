@@ -2,7 +2,10 @@ import { NextRequest, NextResponse } from 'next/server';
 
 import { connectMongo } from '@/lib/mongoose';
 import { requireAdmin } from '@/lib/auth';
+import { CLOSING_TASK_RULES } from '@/lib/server/admin-task-rules';
 import { AdminTask, getEffectiveDueDate, type AdminTaskLean } from '@/models/admin-task';
+
+const CLOSING_RULE_KEYS = new Set(CLOSING_TASK_RULES.map((rule) => rule.ruleKey));
 
 const NO_CACHE_HEADERS = {
   'Cache-Control': 'no-store, no-cache, must-revalidate',
@@ -67,9 +70,8 @@ export async function PATCH(
   const baseSet: Record<string, unknown> = { updatedAt: now, updatedBy: actorId };
   const set: Record<string, unknown> = { ...baseSet };
   const unset: Record<string, ''> = {};
-  // All mutating actions below only apply to open tasks. Collapsing the
-  // pre-read + update into one findOneAndUpdate keeps concurrent admins from
-  // stomping each other and prevents writes from landing on completed/dismissed rows.
+  // Keep the open-status check in the atomic update, including when date edits
+  // first read the rule key, so a concurrent completion cannot be overwritten.
   const filter: Record<string, unknown> = { _id: id, status: 'open' };
 
   switch (action) {
@@ -155,17 +157,25 @@ export async function PATCH(
         }
       }
       if (body?.dueAt !== undefined) {
-        if (body.dueAt === null) {
-          unset.dueAt = '';
+        const date = body.dueAt === null ? null : new Date(body.dueAt);
+        if (date !== null && Number.isNaN(date.getTime())) {
+          return NextResponse.json(
+            { error: 'Invalid dueAt date' },
+            { status: 400 }
+          );
+        }
+        const task = await AdminTask.findById(id)
+          .select('ruleKey')
+          .lean<Pick<AdminTaskLean, 'ruleKey'>>();
+        const dueField = task?.ruleKey && CLOSING_RULE_KEYS.has(task.ruleKey)
+          ? 'dueAtOverride'
+          : 'dueAt';
+        // Keep the automatic closing-date schedule intact. Clearing an explicit
+        // date returns these tasks to their current automatic due date.
+        if (date === null) {
+          unset[dueField] = '';
         } else {
-          const date = new Date(body.dueAt);
-          if (Number.isNaN(date.getTime())) {
-            return NextResponse.json(
-              { error: 'Invalid dueAt date' },
-              { status: 400 }
-            );
-          }
-          set.dueAt = date;
+          set[dueField] = date;
         }
         // Like set_due_override: an explicit due-date change supersedes any
         // active snooze, otherwise the snooze keeps winning and the edit

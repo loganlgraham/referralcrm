@@ -6,6 +6,7 @@ import { AdminTask, type AdminTaskLean } from '@/models/admin-task';
 
 const SLA_TIME_ZONE = 'America/Denver';
 import { Referral } from '@/models/referral';
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { normalizeReferralStatus, type ReferralStatus } from '@/constants/referrals';
 import {
   GLOBAL_ON_CREATED_RULES,
@@ -323,8 +324,13 @@ export async function generateAndReconcileAdminTasks({
   const status = normalizeReferralStatus(snapshot.status) ?? 'New Lead';
   const now = new Date();
 
-  const applicableRules = getApplicableRules(snapshot, trigger);
-  const rulesToDismiss = getRulesToDismiss(snapshot, trigger);
+  // Deal-based rules own their lifecycle even when the aggregate referral status changes.
+  const closingRuleKeys = new Set([...UNDER_CONTRACT_RULES, ...AHA_UNDER_CONTRACT_RULES]
+    .filter((rule) => rule.closingOffsetDays !== undefined).map((rule) => rule.ruleKey));
+  const applicableRules = getApplicableRules(snapshot, trigger)
+    .filter((rule) => !closingRuleKeys.has(rule.ruleKey));
+  const rulesToDismiss = getRulesToDismiss(snapshot, trigger)
+    .filter((rule) => !closingRuleKeys.has(rule.ruleKey));
 
   const baseDate =
     snapshot.hasAhaAgentAttached && status !== 'Under Contract'
@@ -426,4 +432,5 @@ export async function generateAndReconcileAdminTasks({
       }
     }
   }
+  await reconcileClosingAdminTasks({ referralId, actorId });
 }

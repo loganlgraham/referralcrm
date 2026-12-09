@@ -31,6 +31,7 @@ export interface TaskItemData {
   _id: string;
   referralId: string;
   title: string;
+  description?: string;
   status: 'open' | 'completed' | 'dismissed';
   dueAt?: string;
   dueAtOverride?: string;
@@ -93,7 +94,7 @@ export function TaskItem({
   const [dueOverride, setDueOverride] = useState('');
   const [isEditing, setIsEditing] = useState(false);
   const [editTitle, setEditTitle] = useState(task.title);
-  const [editDueAt, setEditDueAt] = useState(toDateTimeLocalValue(task.dueAt));
+  const [editDueAt, setEditDueAt] = useState(toDateTimeLocalValue(task.dueAtOverride ?? task.dueAt));
   const isExpanded = expandedTaskId === task._id;
   const isSnoozed = task.snoozedUntil && new Date(task.snoozedUntil) > new Date();
 
@@ -162,6 +163,7 @@ export function TaskItem({
       )}
       <div className="min-w-0 flex-1">
         <p className="text-sm font-medium text-foreground">{task.title}</p>
+        {task.description && <p className="break-words text-xs text-foreground-muted">{task.description}</p>}
         <p className={cn('text-xs', overdue ? 'font-medium text-danger' : 'text-foreground-subtle')}>
           {formatDueDate(task.effectiveDueAt ?? task.dueAt)}
           {isSnoozed && <span className="ml-1 text-warning">(snoozed)</span>}
@@ -184,7 +186,7 @@ export function TaskItem({
                   setIsEditing((prev) => {
                     if (!prev) {
                       setEditTitle(task.title);
-                      setEditDueAt(toDateTimeLocalValue(task.dueAt));
+                      setEditDueAt(toDateTimeLocalValue(task.dueAtOverride ?? task.dueAt));
                     }
                     return !prev;
                   })

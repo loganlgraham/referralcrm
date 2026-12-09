@@ -6,6 +6,7 @@ import { Payment } from '@/models/payment';
 import { Agent } from '@/models/agent';
 import { logReferralActivity } from '@/lib/server/activities';
 import { createAdminNotifications } from '@/lib/server/notifications';
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 
 let postHandler: typeof import('@/app/api/referrals/[id]/status/route').POST;
 
@@ -94,6 +95,10 @@ jest.mock('@/lib/server/admin-task-reconciler', () => ({
   generateAndReconcileAdminTasks: jest.fn(() => Promise.resolve()),
 }));
 
+jest.mock('@/lib/server/closing-task-reconciler', () => ({
+  reconcileClosingAdminTasks: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock('@/lib/server/auto-update-reminders', () => ({
   hasAhaOosAgentAttached: jest.fn(() => false),
 }));
@@ -108,6 +113,7 @@ const mockedPaymentUpdateMany = Payment.updateMany as jest.Mock;
 const mockedPaymentCreate = Payment.create as jest.Mock;
 const mockedAgentFindOne = Agent.findOne as jest.Mock;
 const mockedLogReferralActivity = logReferralActivity as jest.MockedFunction<typeof logReferralActivity>;
+const mockedReconcileClosingAdminTasks = jest.mocked(reconcileClosingAdminTasks);
 const mockedCreateAdminNotifications = createAdminNotifications as jest.MockedFunction<
   typeof createAdminNotifications
 >;
@@ -842,6 +848,54 @@ describe('Referral status route table-driven deal status sync', () => {
         side: 'sell',
         agentId: 'sell-agent-db',
       })
+    );
+  });
+
+  it('reconciles a new sell-side deal when the other side keeps the overall referral Closed', async () => {
+    mockedGetCurrentSession.mockResolvedValueOnce({
+      user: { id: 'admin-1', role: 'admin', name: 'Admin User' },
+    } as any);
+    const referralDoc = makeReferralDoc();
+    Object.assign(referralDoc, {
+      clientType: 'Both',
+      status: 'Closed',
+      buyStatus: 'Closed',
+      sellStatus: 'Active Lead',
+      buySideAgent: { _id: 'buy-agent-db' },
+      sellSideAgent: { _id: 'sell-agent-db' },
+    });
+    mockedReferralFindById.mockReturnValue(referralDoc);
+    mockedPaymentCreate.mockResolvedValue({
+      toObject: () => ({ _id: 'new-sell-deal', status: 'under_contract', side: 'sell' }),
+    });
+
+    const response = await postHandler(makeRequest({
+      status: 'Under Contract',
+      side: 'sell',
+      createNewDeal: true,
+      contractDetails: {
+        propertyAddress: '123 Main St',
+        propertyCity: 'Denver',
+        propertyState: 'CO',
+        propertyPostalCode: '80014',
+        contractPrice: 450000,
+        agentCommissionPercentage: 3,
+        referralFeePercentage: 25,
+        dealSide: 'sell',
+      },
+    }), { params: { id: 'ref-1' } });
+
+    expect(response.status).toBe(200);
+    expect(referralDoc.status).toBe('Closed');
+    expect(referralDoc.sellStatus).toBe('Under Contract');
+    expect(mockedPaymentCreate).toHaveBeenCalledWith(expect.objectContaining({ side: 'sell' }));
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
+      referralId: 'ref-1',
+      paymentId: 'new-sell-deal',
+      actorId: 'admin-1',
+    });
+    expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(
+      referralDoc.save.mock.invocationCallOrder[0]
     );
   });
 

@@ -15,6 +15,8 @@ export type AdminTaskPriority = 'urgent' | 'high' | 'medium' | 'low';
 export interface AdminTaskDocument {
   _id: Types.ObjectId;
   referralId: Types.ObjectId;
+  paymentId?: Types.ObjectId;
+  closingAutoDismissed?: boolean;
   title: string;
   description?: string;
   category?: AdminTaskCategory;
@@ -42,6 +44,8 @@ export interface AdminTaskLean extends AdminTaskDocument {
 const adminTaskSchema = new Schema<AdminTaskDocument>(
   {
     referralId: { type: Schema.Types.ObjectId, ref: 'Referral', required: true, index: true },
+    paymentId: { type: Schema.Types.ObjectId, ref: 'Payment', default: undefined },
+    closingAutoDismissed: { type: Boolean, default: undefined },
     title: { type: String, required: true },
     description: { type: String, default: undefined },
     category: {

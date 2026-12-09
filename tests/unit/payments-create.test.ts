@@ -2,6 +2,7 @@ import { getCurrentSession } from '@/lib/auth';
 import { connectMongo } from '@/lib/mongoose';
 import { logReferralActivity } from '@/lib/server/activities';
 import { resolveAuditActorId } from '@/lib/server/audit';
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { Agent } from '@/models/agent';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
@@ -85,6 +86,10 @@ jest.mock('@/lib/server/activities', () => ({
   logReferralActivity: jest.fn(),
 }));
 
+jest.mock('@/lib/server/closing-task-reconciler', () => ({
+  reconcileClosingAdminTasks: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock('@/lib/server/audit', () => ({
   resolveAuditActorId: jest.fn(),
 }));
@@ -110,6 +115,7 @@ const mockedPaymentUpdateMany = Payment.updateMany as jest.Mock;
 const mockedAgentFindOne = Agent.findOne as jest.Mock;
 const mockedLogReferralActivity = logReferralActivity as jest.MockedFunction<typeof logReferralActivity>;
 const mockedResolveAuditActorId = resolveAuditActorId as jest.MockedFunction<typeof resolveAuditActorId>;
+const mockedReconcileClosingAdminTasks = jest.mocked(reconcileClosingAdminTasks);
 
 const makeRequest = (body: Record<string, unknown>) =>
   ({
@@ -231,6 +237,30 @@ describe('Payments POST outside-agent handling', () => {
       channel: 'update',
       content: 'Deal created (Under Contract, buy-side)',
     });
+  });
+
+  it('reconciles closing tasks after saving a new deal and its referral', async () => {
+    const referralDoc = makeReferralDoc();
+    mockedReferralFindById.mockResolvedValue(referralDoc);
+    const closingDate = '2026-04-15T06:00:00.000Z';
+
+    const response = await postHandler(makeRequest({
+      referralId: '507f1f77bcf86cd799439011',
+      status: 'under_contract',
+      expectedAmountCents: 190000,
+      closingDate,
+    }));
+
+    expect(response.status).toBe(201);
+    expect(mockedPaymentCreate).toHaveBeenCalledWith(expect.objectContaining({ closingDate }));
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
+      referralId: 'ref123',
+      paymentId: 'pay-1',
+      actorId: 'user-1',
+    });
+    expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(
+      referralDoc.save.mock.invocationCallOrder[0]
+    );
   });
 
   it('normalizes a manually entered ZIP+4 when creating a deal', async () => {

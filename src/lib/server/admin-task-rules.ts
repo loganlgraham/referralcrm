@@ -25,6 +25,10 @@ export interface TaskRuleDefinition {
   priority?: AdminTaskPriority;
   /** Days offset from base date (status entry or referral creation) */
   dueOffsetDays: number;
+  /** Calendar days from the deal's closing date; dueOffsetDays remains the missing-date fallback. */
+  closingOffsetDays?: number;
+  /** Whether this task remains relevant once the deal has closed. */
+  closingPhase?: 'before' | 'after' | 'fee';
   /** Status(es) this rule applies to */
   statuses: ReferralStatus[];
   /** For In Communication: 'short' = one-time cadence, 'long' = recurring 30-day */
@@ -152,12 +156,12 @@ export const UNDER_CONTRACT_RULES: TaskRuleDefinition[] = [
   { ruleKey: 'uc_congratulations_agent', title: 'UC Congratulations – Agent', category: 'communication', dueOffsetDays: 0, statuses: ['Under Contract'], cycleType: 'once' },
   { ruleKey: 'uc_save_contract_gdrive', title: 'Save Contract in GDrive folder', category: 'ops', dueOffsetDays: 0, statuses: ['Under Contract'], cycleType: 'once' },
   { ruleKey: 'uc_check_in_midway', title: 'Check in UC – Midway', category: 'communication', dueOffsetDays: 10, statuses: ['Under Contract'], cycleType: 'once' },
-  { ruleKey: 'uc_confirm_cda_w9_wiring', title: 'Confirm CDA / W9 / Wiring instructions were sent', category: 'finance', dueOffsetDays: 23, statuses: ['Under Contract'], cycleType: 'once' },
-  { ruleKey: 'uc_call_confirm_closing', title: 'Call and Confirm Closing is still on', category: 'communication', dueOffsetDays: 27, statuses: ['Under Contract'], cycleType: 'once' },
-  { ruleKey: 'uc_change_deal_closed', title: 'Change Deal to Closed (Ensure closing date is correct)', category: 'ops', dueOffsetDays: 31, statuses: ['Under Contract'], cycleType: 'once' },
-  { ruleKey: 'uc_update_49_agents_map', title: 'Update 49 Agents map – yellow', category: 'ops', dueOffsetDays: 31, statuses: ['Under Contract'], cycleType: 'once' },
-  { ruleKey: 'uc_congrats_call_post_closing', title: 'Congrats call and Post Closing card – Agent/Buyer', category: 'communication', dueOffsetDays: 31, statuses: ['Under Contract'], cycleType: 'once' },
-  { ruleKey: 'uc_confirm_referral_fee', title: 'Confirm receipt of referral fee', category: 'finance', dueOffsetDays: 40, statuses: ['Under Contract'], cycleType: 'once' },
+  { ruleKey: 'uc_confirm_cda_w9_wiring', title: 'Confirm CDA / W9 / Wiring instructions were sent', category: 'finance', dueOffsetDays: 23, closingOffsetDays: -7, closingPhase: 'before', statuses: ['Under Contract'], cycleType: 'once' },
+  { ruleKey: 'uc_call_confirm_closing', title: 'Call and Confirm Closing is still on', category: 'communication', dueOffsetDays: 27, closingOffsetDays: -3, closingPhase: 'before', statuses: ['Under Contract'], cycleType: 'once' },
+  { ruleKey: 'uc_change_deal_closed', title: 'Change Deal to Closed (Ensure closing date is correct)', category: 'ops', dueOffsetDays: 31, closingOffsetDays: 1, closingPhase: 'before', statuses: ['Under Contract'], cycleType: 'once' },
+  { ruleKey: 'uc_update_49_agents_map', title: 'Update 49 Agents map – yellow', category: 'ops', dueOffsetDays: 31, closingOffsetDays: 1, closingPhase: 'after', statuses: ['Under Contract'], cycleType: 'once' },
+  { ruleKey: 'uc_congrats_call_post_closing', title: 'Congrats call and Post Closing card – Agent/Buyer', category: 'communication', dueOffsetDays: 31, closingOffsetDays: 1, closingPhase: 'after', statuses: ['Under Contract'], cycleType: 'once' },
+  { ruleKey: 'uc_confirm_referral_fee', title: 'Confirm receipt of referral fee', category: 'finance', dueOffsetDays: 40, closingOffsetDays: 10, closingPhase: 'fee', statuses: ['Under Contract'], cycleType: 'once' },
 ];
 
 /** AHA-designated referrals only: pre–Under Contract tasks (persist until status is Under Contract). */
@@ -203,7 +207,12 @@ export const AHA_UNDER_CONTRACT_RULES: TaskRuleDefinition[] = [
     title: 'Closed - Congrats call, notify of survey',
     category: 'communication',
     dueOffsetDays: 31,
+    closingOffsetDays: 1,
+    closingPhase: 'after',
     statuses: ['Under Contract'],
     cycleType: 'once',
   },
 ];
+
+export const CLOSING_TASK_RULES = [...UNDER_CONTRACT_RULES, ...AHA_UNDER_CONTRACT_RULES]
+  .filter((rule) => rule.closingOffsetDays !== undefined);

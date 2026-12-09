@@ -4,7 +4,8 @@ import { useMemo, useState } from 'react';
 import { Pencil } from 'lucide-react';
 import { DEAL_STATUS_OPTIONS, type DealStatus, type TerminatedReason } from '@/constants/deals';
 import type { ReferralPayment } from '@/types/referral-payment';
-import { formatCurrency, formatDateMST } from '@/utils/formatters';
+import { formatCurrency } from '@/utils/formatters';
+import { formatClosingDate } from '@/lib/closing-day';
 import {
   resolveAgentDealExpectedCents,
   resolveDealReferralFeeBasisPoints
@@ -278,7 +279,7 @@ function DealRow({
         <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
           <div className="min-w-0">
             <dt className="text-eyebrow text-foreground-subtle">Closing</dt>
-            <dd className={cn('mt-1', metaClass)}>{deal.closingDate ? formatDateMST(deal.closingDate) : '—'}</dd>
+            <dd className={cn('mt-1', metaClass)}>{formatClosingDate(deal.closingDate)}</dd>
           </div>
           <div className="min-w-0">
             <dt className="text-eyebrow text-foreground-subtle">Fee</dt>
@@ -300,7 +301,7 @@ function DealRow({
           </p>
           <p className="mt-[3px] truncate text-[13px] text-foreground-subtle">{subline}</p>
         </div>
-        <p className={metaClass}>{deal.closingDate ? formatDateMST(deal.closingDate) : '—'}</p>
+        <p className={metaClass}>{formatClosingDate(deal.closingDate)}</p>
         <p className={cn('text-[13px]', muted ? 'text-foreground-subtle' : 'text-foreground-muted')}>
           {referralFee ? <span className="text-numeric">{referralFee}</span> : '—'}
         </p>

@@ -34,6 +34,7 @@ import {
   renderPaymentSentEmail,
 } from '@/lib/email-templates/close-nps';
 import { logReferralActivity } from '@/lib/server/activities';
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { resolveAuditActorId } from '@/lib/server/audit';
 import { buildReferralLink, getReferralAppBaseUrl } from '@/lib/referral-links';
 import { createNPSToken } from '@/lib/server/nps';
@@ -1088,6 +1089,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       await referralForCreate.save();
     }
 
+    await reconcileClosingAdminTasks({
+      referralId: referralForCreate._id.toString(),
+      paymentId: payment._id.toString(),
+      actorId: session.user.id,
+    }).catch((error) => {
+      console.error('[Admin Tasks] Failed to reconcile closing tasks after deal creation:', error);
+    });
+
     const sideLabel = resolvedSide === 'sell' ? 'sell-side' : 'buy-side';
     await logReferralActivity({
       referralId: referralForCreate._id.toString(),
@@ -1692,6 +1701,13 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     }
 
     await referral.save();
+    await reconcileClosingAdminTasks({
+      referralId: referral._id.toString(),
+      paymentId: payment._id.toString(),
+      actorId: session.user.id,
+    }).catch((error) => {
+      console.error('[Admin Tasks] Failed to reconcile closing tasks after deal update:', error);
+    });
     referralStatusSnapshot = referral.status ?? null;
     referralStatusLastUpdatedSnapshot = referral.statusLastUpdated
       ? referral.statusLastUpdated.toISOString()
@@ -1969,6 +1985,13 @@ export async function DELETE(request: NextRequest): Promise<NextResponse> {
   }
 
   await payment.deleteOne();
+
+  await reconcileClosingAdminTasks({
+    referralId: payment.referralId.toString(),
+    actorId: session.user.id,
+  }).catch((error) => {
+    console.error('[Admin Tasks] Failed to reconcile closing tasks after deal deletion:', error);
+  });
 
   return NextResponse.json({ id });
 }

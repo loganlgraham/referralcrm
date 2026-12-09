@@ -3,6 +3,7 @@ import { formatInTimeZone, zonedTimeToUtc } from 'date-fns-tz';
 import { Types } from 'mongoose';
 
 import { DEAL_STATUS_LABELS, type DealStatus } from '@/constants/deals';
+import { operationalClosingDay } from '@/lib/closing-day';
 import type { DashboardReportMetricId, NetworkFilter } from '@/lib/dashboard-report-config';
 import type { ReportRow, ReportSection } from '@/lib/server/dashboard-report';
 import { getPaymentAgentDesignation, getReferralDesignation, type NetworkDesignation, type ReferralAgentSlots } from '@/lib/server/referral-designation';
@@ -58,16 +59,7 @@ type OperationalEntry = {
   designation: NetworkDesignation | null;
 };
 
-/** Date-only imports use midnight UTC; preserve their written calendar date. */
-export function operationalClosingDay(value: Date | string | null | undefined): string | null {
-  if (!value) return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  if (date.getUTCHours() === 0 && date.getUTCMinutes() === 0 && date.getUTCSeconds() === 0 && date.getUTCMilliseconds() === 0) {
-    return date.toISOString().slice(0, 10);
-  }
-  return formatInTimeZone(date, REPORT_TIME_ZONE, 'yyyy-MM-dd');
-}
+export { operationalClosingDay };
 
 export function outstandingReferralFeeCents(payment: Pick<OperationalPayment,
   'expectedAmountCents' | 'receivedAmountCents' | 'referralFeeBasisPoints' | 'usedAssignedAgent' | 'agentAttribution'

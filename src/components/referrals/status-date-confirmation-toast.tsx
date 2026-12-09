@@ -3,6 +3,7 @@
 import { useState } from 'react';
 import { toast } from 'sonner';
 import { cn } from '@/lib/cn';
+import { closingDateInputToIso, operationalClosingDay } from '@/lib/closing-day';
 import { inputFieldClasses } from '@/components/ui/input';
 import {
   openPromptToast,
@@ -116,7 +117,9 @@ function DateConfirmationForm({
   onCancel,
   onConfirm
 }: DateConfirmationFormProps) {
-  const [selectedDate, setSelectedDate] = useState(() => toDateInputValue(initialDateIso));
+  const [selectedDate, setSelectedDate] = useState(() => kind === 'closed'
+    ? operationalClosingDay(initialDateIso) ?? operationalClosingDay(new Date()) ?? ''
+    : toDateInputValue(initialDateIso));
   const [sendClosedEmails, setSendClosedEmails] = useState(defaultSendClosedEmails);
   const [sendAgentNpsEmail, setSendAgentNpsEmail] = useState(defaultSendAgentNpsEmail);
   const [usedAfc, setUsedAfc] = useState(defaultUsedAfc);
@@ -141,7 +144,7 @@ function DateConfirmationForm({
 
         onConfirm({
           confirmed: true,
-          dateIso: dateInputToIso(selectedDate),
+          dateIso: isClose ? closingDateInputToIso(selectedDate) : dateInputToIso(selectedDate),
           sendClosedEmails: isClose ? sendClosedEmails : false,
           sendAgentNpsEmail: isClose ? sendAgentNpsEmail : false,
           usedAfc: askUsedAfc ? usedAfc : undefined

@@ -4,6 +4,7 @@ import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
 import { verifyPaymentActionToken, getReferralAppBaseUrl } from '@/lib/referral-links';
 import { logReferralActivity } from '@/lib/server/activities';
+import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 
 interface Params {
   params: { id: string };
@@ -67,6 +68,14 @@ export async function GET(request: NextRequest, { params }: Params): Promise<Nex
   const agentId = referral.assignedAgent && typeof referral.assignedAgent === 'object'
     ? (referral.assignedAgent.userId ?? referral.assignedAgent._id ?? null)
     : null;
+
+  await reconcileClosingAdminTasks({
+    referralId: referral._id.toString(),
+    paymentId: payment._id.toString(),
+    actorId: agentId ? String(agentId) : undefined,
+  }).catch((error) => {
+    console.error('[Admin Tasks] Failed to reconcile closing tasks after payment-sent quick link:', error);
+  });
 
   await logReferralActivity({
     referralId: referral._id,

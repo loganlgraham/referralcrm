@@ -356,6 +356,13 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
   const { mutate } = useSWRConfig();
   const [isPending, startTransition] = useTransition();
   const activityFeedKey = `/api/referrals/${referralId}/activities`;
+  const refreshClosingTasks = useCallback(() => {
+    // Deal saves reconcile tasks server-side; refresh their independent SWR cache.
+    void mutate((key: unknown) =>
+      typeof key === 'string' && key.startsWith('/api/admin/tasks') &&
+      (!key.includes('referralId=') || key.includes(`referralId=${referralId}`))
+    );
+  }, [mutate, referralId]);
   const [referral, setReferral] = useState<ReferralDetail>(initialReferral);
   const origin = referral.origin ?? initialReferral.origin ?? null;
   const isAgentOrigin = origin === 'agent';
@@ -593,7 +600,8 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
       };
     });
     void mutate(activityFeedKey);
-  }, [activityFeedKey, mutate]);
+    refreshClosingTasks();
+  }, [activityFeedKey, mutate, refreshClosingTasks]);
   const handleDealUpdated = useCallback((
     deal: ReferralPayment,
     snapshot?: { referralStatus?: ReferralStatus | null; referralStatusLastUpdated?: string | null }
@@ -637,7 +645,8 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
         return { ...f, status: nextStatusForHeader! };
       });
     }
-  }, []);
+    refreshClosingTasks();
+  }, [refreshClosingTasks]);
 
   const handleDealDeleted = useCallback((id: string) => {
     if (!id) return;
@@ -648,7 +657,8 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
         payments: existingPayments.filter((payment) => payment._id !== id),
       };
     });
-  }, []);
+    refreshClosingTasks();
+  }, [refreshClosingTasks]);
   const [deleting, setDeleting] = useState(false);
 
   const handleAgentStatusChanged = useCallback(
