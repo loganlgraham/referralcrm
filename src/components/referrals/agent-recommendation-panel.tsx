@@ -115,7 +115,7 @@ export function AgentRecommendationPanel({
   const top = ranked[0] ?? null;
   const alternatives = ranked.slice(1, 3);
   const panelClasses = embedded
-    ? 'min-w-0 max-w-full rounded-xl border border-border bg-surface-subtle p-3'
+    ? 'min-w-0 max-w-full rounded-xl border border-border bg-surface-subtle p-3 [&+*]:!border-t-0'
     : `${railCardClasses} min-w-0 max-w-full`;
   const HeadingTag = embedded ? 'h3' : 'h2';
 
