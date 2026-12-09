@@ -508,14 +508,22 @@ type DashboardSummary = NonNullable<NonNullable<DashboardApiResponse['main']>['s
 
 function closeRateRow(label: string, summary: DashboardSummary, explain = false): ReportRow {
   const referrals = summary.totalReferrals ?? 0;
-  if (referrals === 0) return { label, value: '—', description: 'No referrals received in this period.' };
+  const periodClosings = summary.dealsClosedInTimeframe ?? summary.dealsClosed;
+  const closingCount = periodClosings == null
+    ? ''
+    : `${periodClosings} deal${periodClosings === 1 ? '' : 's'} closed in this period (by closing date). `;
+  if (referrals === 0) return {
+    label,
+    value: '—',
+    description: `${closingCount}No referrals received in this period, so no close rate is available.`
+  };
   const counts = summary.cohortClosedDeals == null
     ? `${referrals} referrals received in this period.`
-    : `${summary.cohortClosedDeals} closed deal${summary.cohortClosedDeals === 1 ? '' : 's'} / ${referrals} referral${referrals === 1 ? '' : 's'}`;
+    : `Close-rate calculation: ${summary.cohortClosedDeals} closing${summary.cohortClosedDeals === 1 ? '' : 's'} from ${referrals} referral${referrals === 1 ? '' : 's'} received in this period.`;
   return {
     label,
     value: formatPercent(summary.closeRate),
-    description: explain ? `${counts}. Closed deals using the assigned agent, from referrals received in this period, regardless of closing date. Monthly rates credit the month the referral was received. A referral can contribute more than one closed deal.` : counts
+    description: `${closingCount}${counts}${explain ? ' Monthly rates credit the month the referral was received, even when it closes later. A referral can contribute more than one closing.' : ''}`
   };
 }
 
@@ -543,16 +551,21 @@ function buildSections(args: {
         if (args.closeRateByChannel.length > 1) {
           const remainingReferrals = (summary.totalReferrals ?? 0) - args.closeRateByChannel.reduce((total, entry) => total + (entry.summary.totalReferrals ?? 0), 0);
           const remainingClosed = (summary.cohortClosedDeals ?? 0) - args.closeRateByChannel.reduce((total, entry) => total + (entry.summary.cohortClosedDeals ?? 0), 0);
-          if (remainingReferrals > 0) channelRows.push(closeRateRow('Unclassified', {
+          const periodClosings = summary.dealsClosedInTimeframe ?? summary.dealsClosed;
+          const remainingPeriodClosings = periodClosings == null ? undefined : periodClosings - args.closeRateByChannel.reduce(
+            (total, entry) => total + (entry.summary.dealsClosedInTimeframe ?? entry.summary.dealsClosed ?? 0), 0
+          );
+          if (remainingReferrals > 0 || (remainingPeriodClosings ?? 0) > 0) channelRows.push(closeRateRow('Unclassified', {
             totalReferrals: remainingReferrals,
             cohortClosedDeals: remainingClosed,
-            closeRate: remainingClosed / remainingReferrals * 100
+            dealsClosedInTimeframe: remainingPeriodClosings,
+            closeRate: remainingReferrals > 0 ? remainingClosed / remainingReferrals * 100 : 0
           }));
         }
         sections.push({
           id: metric,
           title: METRIC_LABEL_MAP[metric],
-          description: 'Channels follow the assigned agent’s designation. The original intake channel is used when no agent designation is available.',
+          description: 'Closing counts use the closing date and the agent on each deal. Close rates follow referrals received in this period, grouped by the assigned agent’s designation. The original intake channel is used when no agent designation is available. Both measures count deals using the assigned agent.',
           rows: [
             closeRateRow('Close rate', summary, true),
             ...channelRows

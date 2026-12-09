@@ -531,12 +531,62 @@ describe('buildDashboardReport', () => {
     expect(rows.map((row) => [row.label, row.value])).toEqual([
       ['Close rate', '7.5%'], ['AHA OOS', '20.0%'], ['AHA', '5.0%'], ['AGIT', '—'], ['Unclassified', '0.0%']
     ]);
-    expect(rows.find((row) => row.label === 'AHA OOS')?.description).toBe('2 closed deals / 10 referrals');
-    expect(rows.find((row) => row.label === 'AHA')?.description).toBe('1 closed deal / 20 referrals');
-    expect(rows.find((row) => row.label === 'AGIT')?.description).toBe('No referrals received in this period.');
-    expect(rows.find((row) => row.label === 'Unclassified')?.description).toBe('0 closed deals / 10 referrals');
+    expect(rows.find((row) => row.label === 'AHA OOS')?.description).toBe('Close-rate calculation: 2 closings from 10 referrals received in this period.');
+    expect(rows.find((row) => row.label === 'AHA')?.description).toBe('Close-rate calculation: 1 closing from 20 referrals received in this period.');
+    expect(rows.find((row) => row.label === 'AGIT')?.description).toBe('No referrals received in this period, so no close rate is available.');
+    expect(rows.find((row) => row.label === 'Unclassified')?.description).toBe('Close-rate calculation: 0 closings from 10 referrals received in this period.');
     expect(rows[0].description).toContain('Monthly rates credit the month the referral was received');
     expect(report.sections[0].description).toContain('assigned agent’s designation');
+  });
+
+  it('shows 129 period closings separately from the 111 of 635 received-referral close rate in every format', async () => {
+    mockDashboardResponse({ main: { summary: {
+      totalReferrals: 635,
+      cohortClosedDeals: 111,
+      closeRate: 111 / 635 * 100,
+      dealsClosedInTimeframe: 129,
+      dealsClosed: 999
+    } } });
+    const report = await buildDashboardReport({
+      reportName: 'Weekly Performance', reportTimeframe: 'Year to date', metrics: ['closeRate'], network: 'AHA_OOS',
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    const row = report.sections[0].rows.find((entry) => entry.label === 'AHA OOS');
+    expect(row).toMatchObject({
+      value: '17.5%',
+      description: '129 deals closed in this period (by closing date). Close-rate calculation: 111 closings from 635 referrals received in this period.'
+    });
+    for (const output of [report.html, report.text, report.csv]) {
+      expect(output).toContain('129 deals closed in this period (by closing date).');
+      expect(output).toContain('111 closings from 635 referrals received in this period.');
+      expect(output).toContain('17.5%');
+      expect(output).not.toContain('111 closed deals / 635 referrals');
+      expect(output).not.toContain('999 deals closed');
+      expect(output).not.toContain('20.3%');
+    }
+  });
+
+  it('keeps channel and unclassified period closings visible when their received-referral cohorts are empty', async () => {
+    const summaries = {
+      ALL: { closeRate: 100, totalReferrals: 1, cohortClosedDeals: 1, dealsClosedInTimeframe: 4 },
+      AHA_OOS: { closeRate: 100, totalReferrals: 1, cohortClosedDeals: 1, dealsClosedInTimeframe: 1 },
+      AHA: { closeRate: 0, totalReferrals: 0, cohortClosedDeals: 0, dealsClosedInTimeframe: 2 },
+      AGIT: { closeRate: 0, totalReferrals: 0, cohortClosedDeals: 0, dealsClosedInTimeframe: 0 }
+    };
+    global.fetch = jest.fn(async (url: string) => ({
+      ok: true,
+      json: async () => ({ main: { summary: summaries[new URL(url).searchParams.get('network') as keyof typeof summaries] } })
+    })) as unknown as typeof fetch;
+    const report = await buildDashboardReport({
+      reportName: 'Monthly performance', reportTimeframe: 'This month', metrics: ['closeRate'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections[0].rows.find((row) => row.label === 'AHA')).toMatchObject({
+      value: '—', description: '2 deals closed in this period (by closing date). No referrals received in this period, so no close rate is available.'
+    });
+    expect(report.sections[0].rows.find((row) => row.label === 'Unclassified')).toMatchObject({
+      value: '—', description: '1 deal closed in this period (by closing date). No referrals received in this period, so no close rate is available.'
+    });
   });
 
   it('does not fetch or display other channels when the report is scoped to one channel', async () => {
