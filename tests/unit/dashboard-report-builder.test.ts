@@ -75,6 +75,7 @@ describe('buildDashboardReport', () => {
           activePipeline: 41,
           expectedRevenueCents: 4_620_800,
           realizedRevenueCents: 1_200_000,
+          reportRevenue: { generatedCents: 2_000_000, receivedCents: 1_200_000, outstandingCents: 4_620_800 },
           afcAttachRate: 80,
           afcDealsLost: 1,
           ahaAttachRate: 50,
@@ -120,7 +121,7 @@ describe('buildDashboardReport', () => {
     expect(section?.rows[0].value).toBe('$8,000');
   });
 
-  it('buckets referrals by network with Unpaired/AHA/AHA OOS/AGIT and drops unmatched paired referrals', async () => {
+  it('buckets referrals by network with Unpaired/AHA/AHA OOS/AGIT and preserves unclassified paired referrals', async () => {
     mockDashboardResponse();
     const agentAhaId = new Types.ObjectId();
     const agentOosId = new Types.ObjectId();
@@ -137,7 +138,7 @@ describe('buildDashboardReport', () => {
         { _id: new Types.ObjectId(), lender: new Types.ObjectId(), ahaBucket: null, org: 'AHA', assignedAgent: agentOosId },
         // Paired + AGIT agent
         { _id: new Types.ObjectId(), lender: new Types.ObjectId(), ahaBucket: null, org: 'AFC', assignedAgent: agentAgitId },
-        // Paired + agent with no AHA designation and no AHA signal -> dropped
+        // Paired + agent with no channel signal remains visible
         { _id: new Types.ObjectId(), lender: new Types.ObjectId(), ahaBucket: null, org: 'AFC', assignedAgent: agentUndesignatedId },
         // Paired + ahaBucket signal even without agent
         { _id: new Types.ObjectId(), lender: new Types.ObjectId(), ahaBucket: 'AHA_OOS', org: 'AFC', assignedAgent: null }
@@ -166,10 +167,12 @@ describe('buildDashboardReport', () => {
     expect(section).toBeDefined();
     const rows = Object.fromEntries((section?.rows ?? []).map((row) => [row.label, row.value]));
     expect(rows).toEqual({
+      'Referrals received': '6',
       AHA: '1',
       'AHA OOS': '2',
       AGIT: '1',
-      Unpaired: '1'
+      Unpaired: '1',
+      Unclassified: '1'
     });
   });
 
@@ -230,56 +233,19 @@ describe('buildDashboardReport', () => {
     ]));
   });
 
-  it('summary section splits Under Contract into attached/total with AHA/AHA OOS/AGIT breakdown', async () => {
+  it('keeps revenue summary focused on money without duplicating contract or conversion modules', async () => {
     mockDashboardResponse();
-
-    const referralAhaId = new Types.ObjectId();
-    const referralAgitId = new Types.ObjectId();
-    const agentAhaId = new Types.ObjectId();
-    const agentAgitId = new Types.ObjectId();
-
-    paymentFindMock.mockReturnValueOnce(
-      buildLeanQuery([
-        { referralId: referralAhaId, usedAssignedAgent: true, agentId: agentAhaId },
-        { referralId: referralAgitId, usedAssignedAgent: true, agentId: agentAgitId }
-      ])
-    );
-
-    referralFindMock.mockReturnValueOnce(
-      buildLeanQuery([
-        { _id: referralAhaId, assignedAgent: agentAhaId },
-        { _id: referralAgitId, assignedAgent: agentAgitId }
-      ])
-    );
-
-    agentFindMock.mockReturnValueOnce(
-      buildLeanQuery([
-        { _id: agentAhaId, ahaDesignation: 'AHA' },
-        { _id: agentAgitId, ahaDesignation: 'AGIT' }
-      ])
-    );
-
-
     const report = await buildDashboardReport({
-      reportName: 'Test',
-      reportTimeframe: 'This month',
-      metrics: ['summary'],
-      origin: 'http://localhost:3000',
-      auth: { kind: 'cookie', cookie: '' }
+      reportName: 'Test', reportTimeframe: 'This month', metrics: ['summary'],
+      origin: 'http://localhost:3000', auth: { kind: 'cookie', cookie: '' }
     });
-
-    const summary = report.sections.find((s) => s.id === 'summary');
-    const rows = Object.fromEntries((summary?.rows ?? []).map((row) => [row.label, row.value]));
-    expect(rows['Total referrals']).toBe('53');
-    expect(rows['Deals closed (in period)']).toBe('4');
-    expect(rows['Referrals that entered Under Contract (used assigned agent)']).toBe('2');
-    expect(rows['  - AHA']).toBe('1');
-    expect(rows['  - AHA OOS']).toBe('0');
-    expect(rows['  - AGIT']).toBe('1');
-    expect(rows['Referrals that entered Under Contract (total)']).toBe('2');
-    expect(rows['Close rate']).toBe('7.5%');
-    expect(rows['Revenue received']).toBe('$12,000');
-    expect(rows['Outstanding revenue (owed)']).toBe('$46,208');
+    expect(report.sections[0].title).toBe('Revenue summary');
+    expect(report.sections[0].rows.map(({ label, value }) => ({ label, value }))).toEqual([
+      { label: 'Referral fees generated', value: '$20,000' },
+      { label: 'Revenue received', value: '$12,000' },
+      { label: 'Outstanding revenue (owed)', value: '$46,208' }
+    ]);
+    expect(paymentFindMock).not.toHaveBeenCalled();
   });
 
   it('excludes terminated payments from Under Contract counts via the query filter', async () => {
@@ -289,7 +255,7 @@ describe('buildDashboardReport', () => {
     await buildDashboardReport({
       reportName: 'Test',
       reportTimeframe: 'This month',
-      metrics: ['summary'],
+      metrics: ['contracts'],
       origin: 'http://localhost:3000',
       auth: { kind: 'cookie', cookie: '' }
     });
@@ -326,16 +292,15 @@ describe('buildDashboardReport', () => {
     const report = await buildDashboardReport({
       reportName: 'Test',
       reportTimeframe: 'This month',
-      metrics: ['summary'],
+      metrics: ['contracts'],
       origin: 'http://localhost:3000',
       auth: { kind: 'cookie', cookie: '' }
     });
 
-    const summary = report.sections.find((s) => s.id === 'summary');
+    const summary = report.sections.find((s) => s.id === 'contracts');
     const rows = Object.fromEntries((summary?.rows ?? []).map((row) => [row.label, row.value]));
-    expect(rows['Referrals that entered Under Contract (used assigned agent)']).toBe('1');
-    expect(rows['Referrals that entered Under Contract (total)']).toBe('1');
-    expect(rows['  - AHA']).toBe('1');
+    expect(rows['Referrals entering contract']).toBe('1');
+    expect(rows['AHA']).toBe('1');
   });
 
   it('surfaces an Unclassified sub-row when an attached agent has no designation', async () => {
@@ -356,16 +321,15 @@ describe('buildDashboardReport', () => {
     const report = await buildDashboardReport({
       reportName: 'Test',
       reportTimeframe: 'This month',
-      metrics: ['summary'],
+      metrics: ['contracts'],
       origin: 'http://localhost:3000',
       auth: { kind: 'cookie', cookie: '' }
     });
 
-    const summary = report.sections.find((s) => s.id === 'summary');
+    const summary = report.sections.find((s) => s.id === 'contracts');
     const rows = Object.fromEntries((summary?.rows ?? []).map((row) => [row.label, row.value]));
-    expect(rows['Referrals that entered Under Contract (used assigned agent)']).toBe('1');
-    expect(rows['  - AHA']).toBe('0');
-    expect(rows['  - Unclassified']).toBe('1');
+    expect(rows['AHA']).toBe('0');
+    expect(rows['Unclassified']).toBe('1');
   });
 
   it('requests the dashboard with an explicit custom range for "This week"', async () => {
@@ -453,7 +417,7 @@ describe('buildDashboardReport', () => {
       origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
     });
     const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
-    expect(rows).toEqual({ 'Total transfers': '1', AHA: '0', 'AHA OOS': '1', AGIT: '0', 'Example MC': '1 transfer' });
+    expect(rows).toEqual({ 'Total transfers': '1', 'Example MC': '1 transfer' });
   });
 
   it('breaks contracts down by referral channel even when the closing agent has another designation', async () => {
@@ -533,11 +497,12 @@ describe('buildDashboardReport', () => {
     });
     const rows = report.sections[0].rows;
     expect(rows.map((row) => [row.label, row.value])).toEqual([
-      ['Close rate', '7.5%'], ['AHA OOS', '20.0%'], ['AHA', '5.0%'], ['AGIT', '—'], ['Referrals received', '40']
+      ['Close rate', '7.5%'], ['AHA OOS', '20.0%'], ['AHA', '5.0%'], ['AGIT', '—'], ['Unclassified', '0.0%']
     ]);
     expect(rows.find((row) => row.label === 'AHA OOS')?.description).toBe('2 closed deals / 10 referrals');
     expect(rows.find((row) => row.label === 'AHA')?.description).toBe('1 closed deal / 20 referrals');
     expect(rows.find((row) => row.label === 'AGIT')?.description).toBe('No referrals received in this period.');
+    expect(rows.find((row) => row.label === 'Unclassified')?.description).toBe('0 closed deals / 10 referrals');
   });
 
   it('does not fetch or display other channels when the report is scoped to one channel', async () => {
@@ -549,7 +514,8 @@ describe('buildDashboardReport', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
     const fetchMock = global.fetch as unknown as jest.Mock;
     expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('network')).toBe('AHA');
-    expect(report.sections[0].rows.map((row) => row.label)).toEqual(['Close rate', 'AHA', 'Referrals received']);
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('networkBasis')).toBe('referral');
+    expect(report.sections[0].rows.map((row) => row.label)).toEqual(['Close rate', 'AHA']);
     expect(report.html).not.toContain('AHA OOS');
     expect(report.text).not.toContain('AGIT');
   });
@@ -634,7 +600,7 @@ describe('buildDashboardReport', () => {
   });
 
 
-  it('shows loss reasons from the same canonical funnel cohort while preserving terminal totals', async () => {
+  it('keeps lost referral reasons in the funnel and excludes its incompatible terminated-referral count', async () => {
     mockDashboardResponse({ main: { funnel: {
       stages: [{ status: 'New Lead', count: 8 }],
       terminal: { lostTotal: 3, terminatedTotal: 1, lostReasons: [
@@ -650,8 +616,7 @@ describe('buildDashboardReport', () => {
       { label: 'New Lead', value: '8' },
       { label: 'Lost (total)', value: '3' },
       { label: 'Lost reason: No longer buying', value: '2 referrals' },
-      { label: 'Lost reason: Unresponsive', value: '1 referral' },
-      { label: 'Terminated (total)', value: '1' }
+      { label: 'Lost reason: Unresponsive', value: '1 referral' }
     ]);
     const fetchMock = global.fetch as unknown as jest.Mock;
     expect(fetchMock).toHaveBeenCalledTimes(1);
@@ -709,6 +674,75 @@ describe('buildDashboardReport', () => {
     expect(report.sections[0].rows.some((row) => row.label.startsWith('Lost reason:'))).toBe(false);
     expect(report.sections[1].rows).toEqual([]);
     expect(report.text).toContain('No terminated deals in this period.');
+  });
+
+  it('reports termination events only in the termination module even when the funnel has a smaller cohort total', async () => {
+    jest.useFakeTimers().setSystemTime(new Date('2026-12-08T19:00:00Z'));
+    try {
+      mockDashboardResponse({ main: {
+        funnel: { stages: [{ status: 'New Lead', count: 166 }], terminal: { lostTotal: 35, terminatedTotal: 1 } },
+        terminatedDeals: { totalDeals: 3, totalLostReferralFeeCents: 81_200, estimatedDateDeals: 1,
+          breakdown: [{ label: 'Inspection', value: 2 }, { label: 'Changed Mind', value: 1 }] }
+      } });
+      const report = await buildDashboardReport({
+        reportName: 'Weekly', reportTimeframe: 'Last week', metrics: ['funnel', 'termination'],
+        metricSettings: { funnel: { timeframe: 'Last 90 days' } },
+        origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+      });
+      expect(report.sections[0].windowLabel).toBe('Last 90 days · Sep 10, 2026 – Dec 8, 2026');
+      expect(report.sections[1].windowLabel).toBe('Last week · Nov 30, 2026 – Dec 6, 2026');
+      expect(report.sections[0].rows.some(({ label }) => label.includes('Terminated'))).toBe(false);
+      expect(report.sections[1].rows).toContainEqual({ label: 'Terminated deals (total)', value: '3' });
+      for (const output of [report.html, report.text, report.csv]) {
+        expect(output).not.toContain('Terminated (total)');
+        expect(output).toContain('1 older deal uses a fallback date');
+        expect(output).toContain('regardless of when the referral was received');
+      }
+    } finally { jest.useRealTimers(); }
+  });
+
+  it('distinguishes no eligible closings from a zero attach rate and explains missing choices', async () => {
+    mockDashboardResponse({ main: { summary: { attachRates: {
+      afc: { eligibleDeals: 3, attachedDeals: 1, outsideDeals: 1, missingInformationDeals: 1, rate: 50 },
+      aha: { eligibleDeals: 0, attachedDeals: 0, outsideDeals: 0, missingInformationDeals: 0, rate: null },
+      ahaOos: { eligibleDeals: 1, attachedDeals: 0, outsideDeals: 1, missingInformationDeals: 0, rate: 0 },
+      agit: { eligibleDeals: 1, attachedDeals: 0, outsideDeals: 0, missingInformationDeals: 1, rate: null }
+    } } } });
+    const report = await buildDashboardReport({
+      reportName: 'Attach', reportTimeframe: 'This month', metrics: ['attachRate'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections[0].rows.map(({ value }) => value)).toEqual(['50.0%', '—', '0.0%', '—']);
+    expect(report.text).toContain('1 of 2 closed deals with a recorded lender choice; 1 used an outside lender. 1 missing lender choice');
+    expect(report.text).toContain('No eligible deals closed in this period.');
+  });
+
+  it('keeps a current pipeline snapshot separate from period totals and received-cohort metrics', async () => {
+    mockDashboardResponse({ main: { summary: {
+      activePipeline: 13, dealsUnderContract: 13, pipelineValueCents: 1,
+      dealsClosedInTimeframe: 2,
+      currentPipeline: { shoppingReferrals: 4, underContractDeals: 7, valueCents: 320_469_400 }
+    } } });
+    const report = await buildDashboardReport({
+      reportName: 'Pipeline', reportTimeframe: 'This month', metrics: ['deals'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections[0].rows.map(({ value }) => value)).toEqual(['2', '4', '7', '$3,204,694']);
+    expect(report.text).not.toContain('Active pipeline');
+    expect(report.text).toContain('regardless of referral or contract date');
+  });
+
+  it('retains received revenue with an unknown state so geographic totals reconcile', async () => {
+    mockDashboardResponse({ main: { revenueByState: [
+      { label: 'CO', value: 800_000 }, { label: 'Unknown', value: 200_000 }, { label: 'GA', value: 0 }
+    ] } });
+    const report = await buildDashboardReport({
+      reportName: 'States', reportTimeframe: 'This month', metrics: ['geography'],
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    expect(report.sections[0].rows).toEqual([
+      { label: 'CO', value: '$8,000' }, { label: 'State not recorded', value: '$2,000' }
+    ]);
   });
 
 });

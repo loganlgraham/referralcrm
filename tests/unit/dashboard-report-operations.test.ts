@@ -156,7 +156,7 @@ describe('operational dashboard report sections', () => {
     expect(section.rows[1].links).toHaveLength(2);
   });
 
-  it('uses payment agent designation for the network filter, falling back to the referral agent', async () => {
+  it('filters by the referral channel while displaying the payment agent and falling back to the referral agent', async () => {
     const otherAgentId = new Types.ObjectId();
     paymentFind.mockReturnValue(query([
       payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', agentId: otherAgentId }),
@@ -167,8 +167,62 @@ describe('operational dashboard report sections', () => {
       { _id: otherAgentId, name: 'Taylor Agent', ahaDesignation: 'AGIT' }
     ]));
     const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA_OOS', now });
-    expect(section.rows[0].value).toBe('1');
+    expect(section.rows[0].value).toBe('2');
+    expect(section.rows[1].description).toContain('Taylor Agent (AGIT)');
+    expect(section.rows[2].description).toContain('Alex Agent (AHA OOS)');
+  });
+
+  it.each(['overduePayments', 'upcomingClosings'] as const)('keeps imported referral channels separate from agent designations in %s', async (metric) => {
+    const otherReferralId = new Types.ObjectId();
+    const otherAgentId = new Types.ObjectId();
+    const dealFields = metric === 'overduePayments'
+      ? { status: 'closed', closingDate: '2026-11-23T07:00:00Z' }
+      : { status: 'under_contract', closingDate: '2026-12-01T07:00:00Z' };
+    paymentFind.mockReturnValue(query([
+      payment({ ...dealFields, referralId, agentId }),
+      payment({ ...dealFields, referralId: otherReferralId, agentId: otherAgentId })
+    ]));
+    referralFind.mockReturnValue(query([
+      { _id: referralId, borrower: { name: 'AHA Client' }, assignedAgent: agentId, origin: 'admin', inboundEmail: { channel: 'AHA' } },
+      { _id: otherReferralId, borrower: { name: 'OOS Client' }, assignedAgent: otherAgentId, origin: 'admin', inboundEmail: { channel: 'AHA_OOS' } }
+    ]));
+    agentFind.mockReturnValue(query([
+      { _id: agentId, name: 'Alex Agent', ahaDesignation: 'AHA_OOS' },
+      { _id: otherAgentId, name: 'Taylor Agent', ahaDesignation: 'AHA' }
+    ]));
+
+    const [section] = await buildOperationalReportSections({ metrics: [metric], network: 'AHA', now });
+    expect(section.rows).toHaveLength(2);
+    expect(section.rows[1].label).toContain('AHA Client');
     expect(section.rows[1].description).toContain('Alex Agent (AHA OOS)');
+    expect(section.rows[0].value).toBe(metric === 'overduePayments' ? '$2,500 outstanding' : '1');
+  });
+
+  it('loads side agents when resolving a manual referral channel', async () => {
+    referralFind.mockReturnValue(query([
+      { _id: referralId, borrower: { name: 'Jamie Seller' }, sellSideAgent: agentId, origin: 'admin', clientType: 'Seller' }
+    ]));
+    paymentFind.mockReturnValue(query([
+      payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', agentId: null })
+    ]));
+
+    const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA_OOS', now });
+    expect(section.rows[0].value).toBe('1');
+    expect(agentFind).toHaveBeenCalledWith({ _id: { $in: [agentId] } });
+  });
+
+  it('labels older seller deals using the referral while preserving an explicit payment side', async () => {
+    referralFind.mockReturnValue(query([
+      { _id: referralId, borrower: { name: 'Jamie Seller' }, assignedAgent: agentId, origin: 'admin', clientType: 'Seller', dealSide: 'buy' }
+    ]));
+    paymentFind.mockReturnValue(query([
+      payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', side: null }),
+      payment({ status: 'under_contract', closingDate: '2026-12-02T07:00:00Z', side: 'buy' })
+    ]));
+
+    const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], now });
+    expect(section.rows[1].description).toContain('Sell-side');
+    expect(section.rows[2].description).toContain('Buy-side');
   });
 
   it('uses Mountain-time today near a UTC date change and includes the DST transition day once', async () => {

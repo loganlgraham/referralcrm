@@ -65,6 +65,7 @@ import {
   isTotalFutureClosingStatus,
   resolveDealClosingDate,
   safePercent,
+  summarizeAttachRate,
   type DealClosingDateInput
 } from '@/lib/server/dashboard-math';
 import { SLA_THRESHOLDS } from '@/utils/sla-insights';
@@ -808,6 +809,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const context = createDashboardContext(request);
   const { referralMatch, timeframe } = context;
+  const useReferralChannel = request.nextUrl.searchParams.get('networkBasis') === 'referral';
 
   const role = isInternalAdmin ? 'admin' : session?.user?.role ?? (isCronAdmin ? 'admin' : null);
   const userId = session?.user?.id;
@@ -877,6 +879,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           ahaOosDealsLost: 0,
           ahaOosDealsLostList: [],
           ahaOosAttachRate: 0,
+          attachRates: {
+            afc: summarizeAttachRate([]),
+            aha: summarizeAttachRate([]),
+            ahaOos: summarizeAttachRate([]),
+            agit: summarizeAttachRate([])
+          },
+          currentPipeline: { shoppingReferrals: 0, underContractDeals: 0, valueCents: 0 },
+          reportRevenue: { generatedCents: 0, receivedCents: 0, outstandingCents: 0 },
           activePipeline: 0,
           expectedRevenueCents: 0,
           realizedRevenueCents: 0,
@@ -916,6 +926,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           breakdown: [],
           totalLostReferralFeeCents: 0,
           totalDeals: 0,
+          estimatedDateDeals: 0,
           deals: []
         }
       },
@@ -1250,6 +1261,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const getReferralDesignation = (referral: DashboardReferral): NetworkDesignation | null =>
     sharedGetReferralDesignation(referral, agentDesignationMap);
 
+  const referralById = new Map(referrals.map((referral) => [referral._id.toString(), referral]));
+  // Reports filter every module by the intake referral channel. The interactive
+  // dashboard retains its existing agent-attributed deal and revenue view.
+  const getPaymentNetworkDesignation = (payment: AggregatedPayment): NetworkDesignation | null =>
+    useReferralChannel
+      ? sharedGetReferralDesignation(referralById.get(payment.referral._id.toString()) ?? payment.referral, agentDesignationMap)
+      : getAgentDesignation(payment);
+
   const selectedNetworks = context.networkFilter;
   const matchesNetwork = (designation: NetworkDesignation | null) => {
     if (selectedNetworks === null) return true;
@@ -1259,12 +1278,12 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const paymentsByNetwork =
     context.networkFilter === null
       ? paymentsWithMetric
-      : paymentsWithMetric.filter((payment) => matchesNetwork(getAgentDesignation(payment)));
+      : paymentsWithMetric.filter((payment) => matchesNetwork(getPaymentNetworkDesignation(payment)));
 
   const filteredPaymentsByNetwork =
     context.networkFilter === null
       ? filteredPayments
-      : filteredPayments.filter((payment) => matchesNetwork(getAgentDesignation(payment)));
+      : filteredPayments.filter((payment) => matchesNetwork(getPaymentNetworkDesignation(payment)));
 
   // M-37: delegate to the module-level helper; the local name is preserved.
   const moduleIsWithinTimeframe = isDateWithinDashboardTimeframe;
@@ -1292,11 +1311,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const terminatedWithinNetwork =
     context.networkFilter === null
       ? terminatedWithinTimeframe
-      : terminatedWithinTimeframe.filter((payment) => matchesNetwork(getAgentDesignation(payment)));
+      : terminatedWithinTimeframe.filter((payment) => matchesNetwork(getPaymentNetworkDesignation(payment)));
   const terminatedByNetwork =
     context.networkFilter === null
       ? terminatedWithMetric
-      : terminatedWithMetric.filter((payment) => matchesNetwork(getAgentDesignation(payment)));
+      : terminatedWithMetric.filter((payment) => matchesNetwork(getPaymentNetworkDesignation(payment)));
 
   const totalReferrals = filteredReferrals.length;
   const referralRequestsBySourceMap = new Map<string, number>();
@@ -1679,7 +1698,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const revenueByEndorserMap = new Map<string, number>();
   const revenueByStateMap = new Map<string, number>();
 
-  for (const payment of revenueEligiblePayments) {
+  for (const payment of paidRevenueEligiblePaymentsInTimeframe) {
     const revenue = payment.receivedAmountCents ?? 0;
     if (revenue <= 0) continue;
 
@@ -1712,6 +1731,28 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const activePipeline = filteredReferrals.filter((referral) =>
     ACTIVE_PIPELINE_STATUSES.has((referral.status as string | undefined) ?? '')
   ).length;
+
+  // A current snapshot is independent of the report's historical closing window.
+  // Keep shopping referrals separate from actual contracts so the two counts do not overlap.
+  const currentUnderContractDeals = paymentsByNetwork.filter((payment) => dealStatuses.includes(payment.status));
+  const referralsWithOpenContracts = new Set(
+    paymentsWithMetric.filter((payment) => dealStatuses.includes(payment.status))
+      .map((payment) => payment.referral._id.toString())
+  );
+  const currentShoppingReferrals = referralsByNetwork.filter((referral) =>
+    referral.status !== 'Under Contract' &&
+    ACTIVE_PIPELINE_STATUSES.has(referral.status ?? '') &&
+    !referralsWithOpenContracts.has(referral._id.toString())
+  );
+  const currentPipeline = {
+    shoppingReferrals: currentShoppingReferrals.length,
+    underContractDeals: currentUnderContractDeals.length,
+    valueCents: currentShoppingReferrals.reduce(
+      (sum, referral) => sum + Math.max(referral.preApprovalAmountCents ?? 0, 0), 0
+    ) + currentUnderContractDeals.reduce(
+      (sum, payment) => sum + Math.max(payment.contractPriceCents ?? payment.referral.preApprovalAmountCents ?? 0, 0), 0
+    )
+  };
 
   // Cohort conversion funnel: stage N's count = referrals whose max stage ever reached >= N.
   // Derived from referral.audit status-transition entries, with SLA timestamps and the
@@ -2006,6 +2047,16 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     (sum, payment) => sum + Math.max(payment.expectedAmountCents ?? 0, 0),
     0
   );
+  const revenueEligibleClosedDeals = dealsClosedInTimeframe.filter(isRevenueEligiblePayment);
+  const reportRevenue = {
+    generatedCents: revenueEligibleClosedDeals.reduce(
+      (sum, payment) => sum + Math.max(payment.expectedAmountCents ?? 0, 0), 0
+    ),
+    receivedCents: realizedRevenueCents,
+    outstandingCents: revenueEligibleClosedDeals.reduce(
+      (sum, payment) => sum + Math.max((payment.expectedAmountCents ?? 0) - (payment.receivedAmountCents ?? 0), 0), 0
+    )
+  };
 
   const closedInTimeframe = (payment: AggregatedPayment) =>
     isDealClosedInWindow(dealClosingDateInput(payment), timeframeStart, timeframeEnd);
@@ -2028,28 +2079,32 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       return dealSide === 'buy';
     }
   );
-  const afcDealsLost = afcRelevant.filter((payment) => !payment.usedAfc).length;
-  const afcAttachRate = afcRelevant.length
-    ? (afcRelevant.filter((payment) => Boolean(payment.usedAfc)).length / afcRelevant.length) * 100
-    : 0;
+  const afcAttachment = summarizeAttachRate(afcRelevant.map((payment) => payment.usedAfc));
+  const afcDealsLost = afcAttachment.outsideDeals;
+  const afcAttachRate = afcAttachment.rate ?? 0;
 
   const ahaRelevant = attachClosedDealsInTimeframe.filter((payment) => {
-    const designation = getAgentDesignation(payment);
+    const designation = getPaymentNetworkDesignation(payment);
     return designation === 'AHA';
   });
-  const ahaAttached = ahaRelevant.filter((payment) => Boolean(payment.usedAssignedAgent));
-  const ahaDealsLost = ahaRelevant.length - ahaAttached.length;
-  const ahaAttachRate = ahaRelevant.length ? (ahaAttached.length / ahaRelevant.length) * 100 : 0;
+  const ahaAttachment = summarizeAttachRate(ahaRelevant.map((payment) => payment.usedAssignedAgent));
+  const ahaDealsLost = ahaAttachment.outsideDeals;
+  const ahaAttachRate = ahaAttachment.rate ?? 0;
 
   const ahaOosRelevant = attachClosedDealsInTimeframe.filter((payment) => {
-    const designation = getAgentDesignation(payment);
+    const designation = getPaymentNetworkDesignation(payment);
     return designation === 'AHA_OOS';
   });
-  const ahaOosAttached = ahaOosRelevant.filter((payment) => Boolean(payment.usedAssignedAgent));
-  const ahaOosDealsLost = ahaOosRelevant.length - ahaOosAttached.length;
-  const ahaOosAttachRate = ahaOosRelevant.length
-    ? (ahaOosAttached.length / ahaOosRelevant.length) * 100
-    : 0;
+  const ahaOosAttachment = summarizeAttachRate(ahaOosRelevant.map((payment) => payment.usedAssignedAgent));
+  const ahaOosDealsLost = ahaOosAttachment.outsideDeals;
+  const ahaOosAttachRate = ahaOosAttachment.rate ?? 0;
+  const agitRelevant = attachClosedDealsInTimeframe.filter((payment) => getPaymentNetworkDesignation(payment) === 'AGIT');
+  const attachRates = {
+    afc: afcAttachment,
+    aha: ahaAttachment,
+    ahaOos: ahaOosAttachment,
+    agit: summarizeAttachRate(agitRelevant.map((payment) => payment.usedAssignedAgent))
+  };
 
   // Build referral-to-borrower map for lost deal lists
   const referralBorrowerMap = new Map<string, string>();
@@ -2073,15 +2128,15 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   };
 
   const afcDealsLostList = afcRelevant
-    .filter((payment) => !payment.usedAfc)
+    .filter((payment) => payment.usedAfc === false)
     .map(serializeLostDeal);
 
   const ahaDealsLostList = ahaRelevant
-    .filter((payment) => !payment.usedAssignedAgent)
+    .filter((payment) => payment.usedAssignedAgent === false)
     .map(serializeLostDeal);
 
   const ahaOosDealsLostList = ahaOosRelevant
-    .filter((payment) => !payment.usedAssignedAgent)
+    .filter((payment) => payment.usedAssignedAgent === false)
     .map(serializeLostDeal);
 
   const serializePendingClosing = (payment: AggregatedPayment) => {
@@ -2271,12 +2326,12 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       },
       aha: {
         eligible: ahaRelevant.length,
-        attached: ahaAttached.length,
+        attached: ahaAttachment.attachedDeals,
         lost: ahaDealsLost
       },
       ahaOos: {
         eligible: ahaOosRelevant.length,
-        attached: ahaOosAttached.length,
+        attached: ahaOosAttachment.attachedDeals,
         lost: ahaOosDealsLost
       },
       inspectedDeal: inspectedDealDebug
@@ -4329,8 +4384,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     .sort((a, b) => b.daysSinceActivity - a.daysSinceActivity);
 
   const terminatedDealsByReason = terminatedWithinNetwork.reduce((map, payment) => {
-    const reason = payment.terminatedReason;
-    if (!reason) return map;
+    const reason = payment.terminatedReason ?? 'unknown';
     map.set(reason, (map.get(reason) ?? 0) + 1);
     return map;
   }, new Map<string, number>());
@@ -4355,6 +4409,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     reasonKey: payment.terminatedReason ?? 'unknown',
     reasonLabel: TERMINATED_REASON_LABELS[payment.terminatedReason ?? 'unknown'] ?? 'Unknown',
     lostReferralFeeCents: resolveTerminatedDealLostFeeCents(payment),
+    terminationDateEstimated: payment.terminatedAt == null || Number.isNaN(new Date(payment.terminatedAt).getTime()),
     mcName: payment.referral?.lender
       ? lenderNameMap.get(payment.referral.lender.toString()) ?? 'Unassigned MC'
       : 'Unassigned MC',
@@ -4367,6 +4422,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     breakdown: terminatedReasonBreakdown,
     totalLostReferralFeeCents: terminatedDeals.reduce((sum, deal) => sum + deal.lostReferralFeeCents, 0),
     totalDeals: terminatedDeals.length,
+    estimatedDateDeals: terminatedDeals.filter((deal) => deal.terminationDateEstimated).length,
     deals: terminatedDeals.sort((a, b) => b.lostReferralFeeCents - a.lostReferralFeeCents)
   };
 
@@ -4507,6 +4563,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         ahaOosDealsLost,
         ahaOosDealsLostList,
         ahaOosAttachRate,
+        attachRates,
+        currentPipeline,
+        reportRevenue,
     activePipeline,
     expectedRevenueCents,
     realizedRevenueCents,

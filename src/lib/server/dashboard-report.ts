@@ -1,4 +1,5 @@
 import { Types } from 'mongoose';
+import { formatInTimeZone } from 'date-fns-tz';
 
 import { Referral } from '@/models/referral';
 import { Payment } from '@/models/payment';
@@ -13,6 +14,7 @@ import { resolveOriginalLenderId } from '@/lib/server/referral-transfer';
 
 import {
   DASHBOARD_REPORT_METRICS,
+  REPORT_TIME_ZONE,
   describeReportWindow,
   resolveReportDateRange,
   type DashboardReportMetricId,
@@ -54,6 +56,7 @@ export type ReportSection = {
   rows: ReportRow[];
   emptyMessage?: string;
   windowLabel?: string;
+  description?: string;
 };
 
 export type BuildDashboardReportResult = {
@@ -80,6 +83,7 @@ type DashboardApiResponse = {
       expectedRevenueCents?: number;
       realizedRevenueCents?: number;
       generatedRevenueCents?: number;
+      reportRevenue?: { generatedCents: number; receivedCents: number; outstandingCents: number };
       pipelineValueCents?: number;
       lostReferrals?: number;
       afcAttachRate?: number;
@@ -88,6 +92,14 @@ type DashboardApiResponse = {
       ahaDealsLost?: number;
       ahaOosAttachRate?: number;
       ahaOosDealsLost?: number;
+      attachRates?: Partial<Record<'afc' | 'aha' | 'ahaOos' | 'agit', {
+        eligibleDeals: number;
+        attachedDeals: number;
+        outsideDeals: number;
+        missingInformationDeals: number;
+        rate: number | null;
+      }>>;
+      currentPipeline?: { shoppingReferrals: number; underContractDeals: number; valueCents: number };
     };
     funnel?: {
       stages?: {
@@ -107,6 +119,7 @@ type DashboardApiResponse = {
       breakdown?: { label: string; value: number; percentage?: number }[];
       totalDeals?: number;
       totalLostReferralFeeCents?: number;
+      estimatedDateDeals?: number;
       deals?: {
         id: string;
         referralId?: string;
@@ -134,6 +147,7 @@ function buildDashboardApiUrl(input: BuildDashboardReportInput, range: ReportRan
   const dashboardKey = input.reportTimeframe === 'All' ? 'all' : 'custom';
   url.searchParams.set('timeframe', dashboardKey);
   url.searchParams.set('network', input.network ?? 'ALL');
+  url.searchParams.set('networkBasis', 'referral');
 
   if (dashboardKey === 'custom') {
     if (range.start) url.searchParams.set('start', range.start.toISOString());
@@ -226,6 +240,7 @@ type ReferralLite = {
 type ReportRange = { start: Date | null; end: Date | null };
 type Designation = 'AHA' | 'AHA_OOS' | 'AGIT';
 type ChannelCounts = Record<'AHA' | 'AHA OOS' | 'AGIT' | 'Unclassified', number>;
+type NetworkCounts = Record<'AHA' | 'AHA OOS' | 'AGIT' | 'Unpaired' | 'Unclassified', number>;
 
 function referralDateFilter(range: ReportRange): Record<string, unknown> {
   const anchor = { $min: ['$createdAt', { $ifNull: ['$referralDate', '$createdAt'] }] };
@@ -259,17 +274,18 @@ function channelLabel(designation: Designation | null): keyof ChannelCounts {
 async function buildNetworkBreakdown(
   range: ReportRange,
   network: NetworkFilter
-): Promise<Record<'AHA' | 'AHA OOS' | 'AGIT' | 'Unpaired', number>> {
+): Promise<NetworkCounts> {
   const referrals = await Referral.find({ deletedAt: null, ...referralDateFilter(range) })
     .select('lender ahaBucket org origin inboundEmail.channel inboundEmail.routeHint inboundEmail.messageId assignedAgent buySideAgent sellSideAgent')
     .lean<ReferralLite[]>();
   const designationMap = await loadDesignationMap(referrals);
 
-  const buckets: Record<'AHA' | 'AHA OOS' | 'AGIT' | 'Unpaired', number> = {
+  const buckets: NetworkCounts = {
     AHA: 0,
     'AHA OOS': 0,
     AGIT: 0,
-    Unpaired: 0
+    Unpaired: 0,
+    Unclassified: 0
   };
 
   for (const referral of referrals) {
@@ -291,7 +307,7 @@ async function buildNetworkBreakdown(
       buckets.AGIT += 1;
       continue;
     }
-    // Strict AGIT mode: paired referrals without an AHA/AHA_OOS/AGIT signal are not counted.
+    buckets.Unclassified += 1;
   }
 
   return buckets;
@@ -340,9 +356,7 @@ async function buildMcTransfers(range: ReportRange, network: NetworkFilter): Pro
 }
 
 type UnderContractCounts = {
-  withAssignedAgent: number;
   total: number;
-  attachedByDesignation: ChannelCounts;
   byChannel: ChannelCounts;
   participation: ContractParticipationCounts;
 };
@@ -355,7 +369,6 @@ type ContractPayment = {
   referralId: Types.ObjectId;
   usedAssignedAgent?: boolean | null;
   usedAfc?: boolean | null;
-  agentId?: Types.ObjectId | null;
   side?: 'buy' | 'sell' | null;
   underContractDate?: Date | string | null;
   createdAt?: Date | string | null;
@@ -382,7 +395,7 @@ function contractParticipation(payment: ContractPayment): keyof ContractParticip
   return 'neither';
 }
 
-const EMPTY_ATTACHED_BY_DESIGNATION: UnderContractCounts['attachedByDesignation'] = {
+const EMPTY_CHANNEL_COUNTS: ChannelCounts = {
   AHA: 0,
   'AHA OOS': 0,
   AGIT: 0,
@@ -404,16 +417,14 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
   const filter = { ...dateFilter, status: { $ne: 'terminated' } };
 
   const payments = await Payment.find(filter)
-    .select('_id referralId usedAssignedAgent usedAfc agentId side underContractDate createdAt')
+    .select('_id referralId usedAssignedAgent usedAfc side underContractDate createdAt')
     .lean<ContractPayment[]>();
 
   if (payments.length === 0) {
     return {
-      withAssignedAgent: 0,
       total: 0,
       participation: { ...EMPTY_CONTRACT_PARTICIPATION },
-      byChannel: { ...EMPTY_ATTACHED_BY_DESIGNATION },
-      attachedByDesignation: { ...EMPTY_ATTACHED_BY_DESIGNATION }
+      byChannel: { ...EMPTY_CHANNEL_COUNTS },
     };
   }
 
@@ -427,9 +438,6 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
         .lean<ReferralLite[]>()
     : [];
   const referralById = new Map(referrals.map((referral) => [referral._id.toString(), referral]));
-  const assignedAgentByReferral = new Map<string, string | null>(
-    referrals.map((r) => [r._id.toString(), r.assignedAgent?.toString() ?? null])
-  );
   const sideContextByReferral = new Map<
     string,
     { dealSide: 'buy' | 'sell' | null; clientType: string | null }
@@ -453,11 +461,9 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
   });
   if (buySidePayments.length === 0) {
     return {
-      withAssignedAgent: 0,
       total: 0,
       participation: { ...EMPTY_CONTRACT_PARTICIPATION },
-      byChannel: { ...EMPTY_ATTACHED_BY_DESIGNATION },
-      attachedByDesignation: { ...EMPTY_ATTACHED_BY_DESIGNATION }
+      byChannel: { ...EMPTY_CHANNEL_COUNTS },
     };
   }
 
@@ -470,28 +476,11 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
     if (!existing || compareContracts(payment, existing) > 0) latestByReferral.set(id, payment);
   }
 
-  const agentIds = new Set<string>(referrals.flatMap((referral) =>
-    [referral.assignedAgent, referral.buySideAgent, referral.sellSideAgent].flatMap((id) => id ? [id.toString()] : [])
-  ));
-  for (const p of buySidePayments) {
-    if (p.agentId) agentIds.add(p.agentId.toString());
-    const fallback = assignedAgentByReferral.get(p.referralId.toString());
-    if (fallback) agentIds.add(fallback);
-  }
-
-  const agents = agentIds.size
-    ? await Agent.find({ _id: { $in: Array.from(agentIds, (id) => new Types.ObjectId(id)) } })
-        .select('ahaDesignation')
-        .lean<{ _id: Types.ObjectId; ahaDesignation?: 'AHA' | 'AHA_OOS' | 'AGIT' | null }[]>()
-    : [];
-  const designationByAgent = new Map<string, 'AHA' | 'AHA_OOS' | 'AGIT' | null>(
-    agents.map((a) => [a._id.toString(), a.ahaDesignation ?? null])
-  );
+  const designationByAgent = await loadDesignationMap(referrals);
 
   const totalIds = new Set<string>();
   const participation: ContractParticipationCounts = { ...EMPTY_CONTRACT_PARTICIPATION };
-  const byChannel: ChannelCounts = { ...EMPTY_ATTACHED_BY_DESIGNATION };
-  const attachedByReferral = new Map<string, 'AHA' | 'AHA_OOS' | 'AGIT' | null>();
+  const byChannel: ChannelCounts = { ...EMPTY_CHANNEL_COUNTS };
   for (const p of latestByReferral.values()) {
     const refId = p.referralId.toString();
     const referral = referralById.get(refId);
@@ -500,32 +489,12 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
     if (!totalIds.has(refId)) byChannel[channelLabel(referralChannel)] += 1;
     totalIds.add(refId);
     participation[contractParticipation(p)] += 1;
-    if (!p.usedAssignedAgent) continue;
-    const agentId = p.agentId?.toString() ?? assignedAgentByReferral.get(refId) ?? null;
-    const designation = agentId ? designationByAgent.get(agentId) ?? null : null;
-    if (!attachedByReferral.has(refId)) {
-      attachedByReferral.set(refId, designation);
-    } else if (attachedByReferral.get(refId) == null && designation) {
-      attachedByReferral.set(refId, designation);
-    }
-  }
-
-  const attachedByDesignation = { ...EMPTY_ATTACHED_BY_DESIGNATION };
-  for (const des of attachedByReferral.values()) {
-    if (des === 'AHA') attachedByDesignation.AHA += 1;
-    else if (des === 'AHA_OOS') attachedByDesignation['AHA OOS'] += 1;
-    else if (des === 'AGIT') attachedByDesignation.AGIT += 1;
-    // Referrals attached to an agent we can't classify still count toward the
-    // parent row; surface them so sub-rows reconcile to the total.
-    else attachedByDesignation.Unclassified += 1;
   }
 
   return {
-    withAssignedAgent: attachedByReferral.size,
     total: totalIds.size,
     participation,
-    byChannel,
-    attachedByDesignation
+    byChannel
   };
 }
 
@@ -540,7 +509,7 @@ function closeRateRow(label: string, summary: DashboardSummary, explain = false)
   return {
     label,
     value: formatPercent(summary.closeRate),
-    description: explain ? `${counts}. Closed deals using the assigned agent, from referrals received in this period, regardless of closing date.` : counts
+    description: explain ? `${counts}. Closed deals using the assigned agent, from referrals received in this period, regardless of closing date. A referral can contribute more than one closed deal.` : counts
   };
 }
 
@@ -553,9 +522,10 @@ function buildSections(args: {
   metrics: DashboardReportMetricId[];
   dashboard: DashboardApiResponse;
   closeRateByChannel: { network: Designation; summary: DashboardSummary }[];
-  network: Record<'AHA' | 'AHA OOS' | 'AGIT' | 'Unpaired', number>;
+  network: NetworkCounts;
   mcTransfers: McTransferCounts;
   underContract: UnderContractCounts;
+  now: Date;
 }): ReportSection[] {
   const summary = args.dashboard.main?.summary ?? {};
   const sections: ReportSection[] = [];
@@ -563,13 +533,22 @@ function buildSections(args: {
   for (const metric of args.metrics) {
     switch (metric) {
       case 'closeRate': {
+        const channelRows = args.closeRateByChannel.map((entry) => closeRateRow(channelLabel(entry.network), entry.summary));
+        if (args.closeRateByChannel.length > 1) {
+          const remainingReferrals = (summary.totalReferrals ?? 0) - args.closeRateByChannel.reduce((total, entry) => total + (entry.summary.totalReferrals ?? 0), 0);
+          const remainingClosed = (summary.cohortClosedDeals ?? 0) - args.closeRateByChannel.reduce((total, entry) => total + (entry.summary.cohortClosedDeals ?? 0), 0);
+          if (remainingReferrals > 0) channelRows.push(closeRateRow('Unclassified', {
+            totalReferrals: remainingReferrals,
+            cohortClosedDeals: remainingClosed,
+            closeRate: remainingClosed / remainingReferrals * 100
+          }));
+        }
         sections.push({
           id: metric,
           title: METRIC_LABEL_MAP[metric],
           rows: [
             closeRateRow('Close rate', summary, true),
-            ...args.closeRateByChannel.map((entry) => closeRateRow(channelLabel(entry.network), entry.summary)),
-            { label: 'Referrals received', value: String(summary.totalReferrals ?? 0) }
+            ...channelRows
           ]
         });
         break;
@@ -593,34 +572,14 @@ function buildSections(args: {
         break;
       }
       case 'summary': {
+        const revenue = summary.reportRevenue;
         sections.push({
           id: 'summary',
           title: METRIC_LABEL_MAP.summary,
           rows: [
-            { label: 'Total referrals', value: String(summary.totalReferrals ?? 0) },
-            { label: 'Deals closed (in period)', value: String(summary.dealsClosedInTimeframe ?? summary.dealsClosed ?? 0) },
-            {
-              label: 'Referrals that entered Under Contract (used assigned agent)',
-              value: String(args.underContract.withAssignedAgent)
-            },
-            { label: '  - AHA', value: String(args.underContract.attachedByDesignation.AHA) },
-            { label: '  - AHA OOS', value: String(args.underContract.attachedByDesignation['AHA OOS']) },
-            { label: '  - AGIT', value: String(args.underContract.attachedByDesignation.AGIT) },
-            ...(args.underContract.attachedByDesignation.Unclassified > 0
-              ? [
-                  {
-                    label: '  - Unclassified',
-                    value: String(args.underContract.attachedByDesignation.Unclassified)
-                  }
-                ]
-              : []),
-            {
-              label: 'Referrals that entered Under Contract (total)',
-              value: String(args.underContract.total)
-            },
-            { label: 'Close rate', value: formatPercent(summary.closeRate) },
-            { label: 'Revenue received', value: formatCents(summary.realizedRevenueCents) },
-            { label: 'Outstanding revenue (owed)', value: formatCents(summary.expectedRevenueCents) }
+            { label: 'Referral fees generated', value: revenue ? formatCents(revenue.generatedCents) : '—', description: 'Expected fees on eligible deals closed in this period.' },
+            { label: 'Revenue received', value: revenue ? formatCents(revenue.receivedCents) : '—', description: 'Received fees recorded as paid in this period, regardless of closing date.' },
+            { label: 'Outstanding revenue (owed)', value: revenue ? formatCents(revenue.outstandingCents) : '—', description: 'Remaining fees on eligible deals closed in this period, after receipts.' }
           ]
         });
         break;
@@ -630,6 +589,7 @@ function buildSections(args: {
         sections.push({
           id: 'revenue',
           title: METRIC_LABEL_MAP.revenue,
+          description: 'Received referral fees, grouped by recorded payment date.',
           rows: trend.length
             ? trend.map((point) => ({ label: point.label, value: formatCents(point.value) }))
             : [],
@@ -638,14 +598,17 @@ function buildSections(args: {
         break;
       }
       case 'deals': {
+        const pipeline = summary.currentPipeline;
+        const asOf = formatInTimeZone(args.now, REPORT_TIME_ZONE, 'MMM d, yyyy');
         sections.push({
           id: 'deals',
           title: METRIC_LABEL_MAP.deals,
+          description: `Closed deals use the selected period. Pipeline figures include all current activity as of ${asOf}, regardless of referral or contract date.`,
           rows: [
-            { label: 'Active pipeline', value: String(summary.activePipeline ?? 0) },
-            { label: 'Currently under contract', value: String(summary.dealsUnderContract ?? 0) },
-            { label: 'Closed deals (in period)', value: String(summary.dealsClosedInTimeframe ?? summary.dealsClosed ?? 0) },
-            { label: 'Pipeline value', value: formatCents(summary.pipelineValueCents) }
+            { label: 'Closed deals using the assigned agent', value: String(summary.dealsClosedInTimeframe ?? summary.dealsClosed ?? 0), description: 'Closing date falls in the selected period.' },
+            { label: 'Clients still shopping', value: pipeline ? String(pipeline.shoppingReferrals) : '—', description: 'Active referrals without an open contract.' },
+            { label: 'Deals currently under contract', value: pipeline ? String(pipeline.underContractDeals) : '—' },
+            { label: 'Estimated pipeline property value', value: pipeline ? formatCents(pipeline.valueCents) : '—', description: 'Shopping pre-approval amounts plus open-contract property prices. This is property value, not referral-fee revenue.' }
           ]
         });
         break;
@@ -668,29 +631,36 @@ function buildSections(args: {
           { label: 'Lost (total)', value: String(terminal.lostTotal ?? 0) },
           ...(terminal.lostReasons ?? [])
             .filter((reason) => reason.count > 0 && reason.label.trim())
-            .map((reason) => ({ label: `Lost reason: ${reason.label}`, value: `${reason.count} referral${reason.count === 1 ? '' : 's'}` })),
-          { label: 'Terminated (total)', value: String(terminal.terminatedTotal ?? 0) }
+            .map((reason) => ({ label: `Lost reason: ${reason.label}`, value: `${reason.count} referral${reason.count === 1 ? '' : 's'}` }))
         ];
         sections.push({
           id: 'funnel',
           title: METRIC_LABEL_MAP.funnel,
+          description: 'Referrals received in this period. Each stage includes referrals that reached it or a later stage through today. Lost referrals are part of that same group. Deal terminations are reported separately by termination date.',
           rows: [...stageRows, ...terminalRows],
           emptyMessage: 'No funnel data available.'
         });
         break;
       }
       case 'attachRate': {
+        const rateRows: ReportRow[] = [];
+        for (const [key, label, choice] of [
+          ['afc', 'AFC', 'lender'], ['aha', 'AHA agent', 'agent'],
+          ['ahaOos', 'AHA OOS agent', 'agent'], ['agit', 'AGIT agent', 'agent']
+        ] as const) {
+          const rate = summary.attachRates?.[key];
+          const known = rate ? rate.attachedDeals + rate.outsideDeals : 0;
+          rateRows.push({
+            label: `${label} attach rate`,
+            value: rate?.rate == null ? '—' : formatPercent(rate.rate),
+            description: !rate ? 'Participation counts unavailable.' : rate.eligibleDeals === 0 ? 'No eligible deals closed in this period.' : `${rate.attachedDeals} of ${known} closed deals with a recorded ${choice} choice; ${rate.outsideDeals} used an outside ${choice}.${rate.missingInformationDeals > 0 ? ` ${rate.missingInformationDeals} missing ${choice} choice, excluded from the rate.` : ''}`
+          });
+        }
         sections.push({
           id: 'attachRate',
           title: METRIC_LABEL_MAP.attachRate,
-          rows: [
-            { label: 'AFC attach rate', value: formatPercent(summary.afcAttachRate) },
-            { label: 'AFC deals lost (used outside lender)', value: String(summary.afcDealsLost ?? 0) },
-            { label: 'AHA agent attach rate', value: formatPercent(summary.ahaAttachRate) },
-            { label: 'AHA deals lost (used outside agent)', value: String(summary.ahaDealsLost ?? 0) },
-            { label: 'AHA OOS agent attach rate', value: formatPercent(summary.ahaOosAttachRate) },
-            { label: 'AHA OOS deals lost (used outside agent)', value: String(summary.ahaOosDealsLost ?? 0) }
-          ]
+          description: 'Deals closed in this period. AFC includes buyers only; agent rates are grouped by referral channel. Missing choices do not count as outside providers.',
+          rows: rateRows
         });
         break;
       }
@@ -698,11 +668,9 @@ function buildSections(args: {
         sections.push({
           id: 'preApprovals',
           title: METRIC_LABEL_MAP.preApprovals,
+          description: 'Referrals received in this period and credited once to the original mortgage consultant. Reassignments do not create another transfer.',
           rows: [
             { label: 'Total transfers', value: String(args.mcTransfers.total) },
-            ...Object.entries(args.mcTransfers.byChannel)
-              .filter(([channel, count]) => channel !== 'Unclassified' || count > 0)
-              .map(([label, count]) => ({ label, value: String(count) })),
             ...args.mcTransfers.byMc.map((entry) => ({
               label: entry.name,
               value: `${entry.transfers} transfer${entry.transfers === 1 ? '' : 's'}`
@@ -714,22 +682,28 @@ function buildSections(args: {
       }
       case 'geography': {
         const entries = (args.dashboard.main?.revenueByState ?? [])
-          .filter((entry) => entry.value > 0 && entry.label && entry.label.toUpperCase() !== 'UNKNOWN')
+          .filter((entry) => entry.value > 0)
           .sort((a, b) => b.value - a.value);
         sections.push({
           id: 'geography',
           title: METRIC_LABEL_MAP.geography,
-          rows: entries.map((entry) => ({ label: entry.label, value: formatCents(entry.value) })),
+          description: 'Received referral fees using the same payment dates as the revenue trend. Missing states remain included so the amounts reconcile.',
+          rows: entries.map((entry) => ({ label: !entry.label || entry.label.toUpperCase() === 'UNKNOWN' ? 'State not recorded' : entry.label, value: formatCents(entry.value) })),
           emptyMessage: 'No revenue received in this period.'
         });
         break;
       }
       case 'network': {
-        const ordered: Array<keyof typeof args.network> = ['AHA', 'AHA OOS', 'AGIT', 'Unpaired'];
+        const ordered: Array<keyof typeof args.network> = ['AHA', 'AHA OOS', 'AGIT', 'Unpaired', 'Unclassified'];
         sections.push({
           id: 'network',
           title: METRIC_LABEL_MAP.network,
-          rows: ordered.map((bucket) => ({ label: bucket, value: String(args.network[bucket]) }))
+          description: 'All referrals received in this period. Unpaired means no mortgage consultant is assigned; unclassified means a consultant is assigned but the channel is unknown.',
+          rows: [
+            { label: 'Referrals received', value: String(Object.values(args.network).reduce((total, count) => total + count, 0)) },
+            ...ordered.filter((bucket) => bucket !== 'Unclassified' || args.network[bucket] > 0)
+              .map((bucket) => ({ label: bucket, value: String(args.network[bucket]) }))
+          ]
         });
         break;
       }
@@ -773,6 +747,7 @@ function buildSections(args: {
         sections.push({
           id: 'termination',
           title: METRIC_LABEL_MAP.termination,
+          description: `Deals terminated in this period, regardless of when the referral was received. A client may still be shopping after a contract terminates.${terminated?.estimatedDateDeals ? ` ${terminated.estimatedDateDeals} older deal${terminated.estimatedDateDeals === 1 ? ' uses' : 's use'} a fallback date because the termination date was not recorded.` : ''}`,
           rows,
           emptyMessage: 'No terminated deals in this period.'
         });
@@ -828,7 +803,8 @@ function renderHtml(args: {
         : `<p style="margin:6px 0 14px;font-family:${EMAIL_FONT_STACK};font-size:14px;color:${EMAIL_COLORS.foregroundSubtle};font-style:italic;">${escapeHtml(
             section.emptyMessage ?? 'No data available.'
           )}</p>`;
-      return `<section><h3 style="margin:18px 0 4px;font-family:${EMAIL_FONT_STACK};font-size:16px;font-weight:600;color:${EMAIL_COLORS.foreground};">${escapeHtml(section.title)}</h3><p style="margin:0 0 8px;font-family:${EMAIL_FONT_STACK};font-size:12px;color:${EMAIL_COLORS.foregroundSubtle};">${escapeHtml(section.windowLabel ?? args.windowLabel)}</p>${body}</section>`;
+      const description = section.description ? `<p style="margin:0 0 8px;font-family:${EMAIL_FONT_STACK};font-size:12px;line-height:18px;color:${EMAIL_COLORS.foregroundSubtle};">${escapeHtml(section.description)}</p>` : '';
+      return `<section><h3 style="margin:18px 0 4px;font-family:${EMAIL_FONT_STACK};font-size:16px;font-weight:600;color:${EMAIL_COLORS.foreground};">${escapeHtml(section.title)}</h3><p style="margin:0 0 8px;font-family:${EMAIL_FONT_STACK};font-size:12px;color:${EMAIL_COLORS.foregroundSubtle};">${escapeHtml(section.windowLabel ?? args.windowLabel)}</p>${description}${body}</section>`;
     })
     .join('');
 
@@ -854,6 +830,7 @@ function renderText(args: {
     lines.push(section.title);
     lines.push('-'.repeat(section.title.length));
     lines.push(section.windowLabel ?? args.windowLabel);
+    if (section.description) lines.push(section.description);
     if (section.rows.length === 0) {
       lines.push(section.emptyMessage ?? 'No data available.');
     } else {
@@ -887,6 +864,7 @@ function renderCsv(args: {
   for (const section of args.sections) {
     rows.push([section.title]);
     rows.push(['Timeframe', section.windowLabel ?? args.windowLabel]);
+    if (section.description) rows.push(['Includes', section.description]);
     if (section.rows.length === 0) {
       rows.push([section.emptyMessage ?? 'No data available.']);
     } else {
@@ -947,21 +925,19 @@ export async function buildDashboardReport(
       !['network', 'preApprovals', 'contracts'].includes(metric)
     );
     const emptyUnderContract: UnderContractCounts = {
-      withAssignedAgent: 0,
       total: 0,
-      attachedByDesignation: { ...EMPTY_ATTACHED_BY_DESIGNATION },
-      byChannel: { ...EMPTY_ATTACHED_BY_DESIGNATION },
+      byChannel: { ...EMPTY_CHANNEL_COUNTS },
       participation: { ...EMPTY_CONTRACT_PARTICIPATION }
     };
     const [dashboard, networkBreakdown, mcTransfers, underContract, closeRateByChannel] = await Promise.all([
       needsDashboard ? loadDashboard(group.input, group.range) : Promise.resolve({}),
       groupMetrics.includes('network')
         ? buildNetworkBreakdown(group.range, network)
-        : Promise.resolve({ AHA: 0, 'AHA OOS': 0, AGIT: 0, Unpaired: 0 }),
+        : Promise.resolve({ AHA: 0, 'AHA OOS': 0, AGIT: 0, Unpaired: 0, Unclassified: 0 }),
       groupMetrics.includes('preApprovals')
         ? buildMcTransfers(group.range, network)
-        : Promise.resolve({ byMc: [], byChannel: { ...EMPTY_ATTACHED_BY_DESIGNATION }, total: 0 }),
-      groupMetrics.some((metric) => metric === 'summary' || metric === 'contracts')
+        : Promise.resolve({ byMc: [], byChannel: { ...EMPTY_CHANNEL_COUNTS }, total: 0 }),
+      groupMetrics.includes('contracts')
         ? countReferralsEnteredUnderContract(group.range, network)
         : Promise.resolve(emptyUnderContract),
       groupMetrics.includes('closeRate')
@@ -971,7 +947,7 @@ export async function buildDashboardReport(
           })))
         : Promise.resolve([])
     ]);
-    return buildSections({ metrics: groupMetrics, dashboard, closeRateByChannel, network: networkBreakdown, mcTransfers, underContract })
+    return buildSections({ metrics: groupMetrics, dashboard, closeRateByChannel, network: networkBreakdown, mcTransfers, underContract, now })
       .map((section) => ({ ...section, windowLabel: group.windowLabel }));
   }));
 

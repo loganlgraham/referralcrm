@@ -114,7 +114,7 @@ test('loads legacy presets using their original common date range', async () => 
   render(<DashboardReportBuilder />);
   await screen.findByRole('option', { name: 'Legacy monthly', hidden: true });
   fireEvent.change(screen.getByLabelText('Load preset'), { target: { value: 'Legacy monthly' } });
-  expect(screen.getByLabelText('Executive summary date range')).toHaveValue('default');
+  expect(screen.getByLabelText('Revenue summary date range')).toHaveValue('default');
   expect(screen.getByLabelText('Default date range')).toHaveValue('Last month');
   expect(screen.queryByLabelText('Close rate date range')).not.toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Preview email' }));

@@ -10,13 +10,13 @@ export const DASHBOARD_REPORT_METRICS = [
   { id: 'contracts', label: 'New contracts' },
   { id: 'overduePayments', label: 'Overdue referral fee payments' },
   { id: 'upcomingClosings', label: 'Upcoming closings' },
-  { id: 'summary', label: 'Executive summary' },
+  { id: 'summary', label: 'Revenue summary' },
   { id: 'revenue', label: 'Revenue trend by period' },
-  { id: 'deals', label: 'Deals closed, pipeline, and under contract' },
+  { id: 'deals', label: 'Closings and current pipeline' },
   { id: 'funnel', label: 'Conversion funnel by stage' },
-  { id: 'attachRate', label: 'AFC and agent attach rates' },
+  { id: 'attachRate', label: 'AFC and agent participation at closing' },
   { id: 'geography', label: 'Revenue by state' },
-  { id: 'network', label: 'Network breakdown (AHA / AHA OOS / AGIT / Unpaired)' },
+  { id: 'network', label: 'Referrals received by channel' },
   { id: 'termination', label: 'Terminated deals & lost referral fees' }
 ] as const;
 

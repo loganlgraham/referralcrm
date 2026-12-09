@@ -7,7 +7,8 @@ import {
   isDealClosedInWindow,
   isTotalFutureClosingStatus,
   resolveDealClosingDate,
-  safePercent
+  safePercent,
+  summarizeAttachRate
 } from '@/lib/server/dashboard-math';
 
 describe('computeCohortCloseRate', () => {
@@ -43,6 +44,24 @@ describe('safePercent', () => {
 
   it('computes percentage', () => {
     expect(safePercent(3, 4)).toBe(75);
+  });
+});
+
+describe('summarizeAttachRate', () => {
+  it('separates confirmed outside choices from missing information', () => {
+    expect(summarizeAttachRate([true, false, true, null, undefined])).toEqual({
+      eligibleDeals: 5,
+      attachedDeals: 2,
+      outsideDeals: 1,
+      missingInformationDeals: 2,
+      rate: (2 / 3) * 100
+    });
+  });
+
+  it('distinguishes no known outcomes from a genuine zero percent rate', () => {
+    expect(summarizeAttachRate([]).rate).toBeNull();
+    expect(summarizeAttachRate([null, undefined]).rate).toBeNull();
+    expect(summarizeAttachRate([false]).rate).toBe(0);
   });
 });
 

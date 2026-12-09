@@ -5,7 +5,8 @@ import { Types } from 'mongoose';
 import { DEAL_STATUS_LABELS, type DealStatus } from '@/constants/deals';
 import type { DashboardReportMetricId, NetworkFilter } from '@/lib/dashboard-report-config';
 import type { ReportRow, ReportSection } from '@/lib/server/dashboard-report';
-import { getPaymentAgentDesignation, type NetworkDesignation } from '@/lib/server/referral-designation';
+import { getPaymentAgentDesignation, getReferralDesignation, type NetworkDesignation, type ReferralAgentSlots } from '@/lib/server/referral-designation';
+import { pickPrimarySideForReferral } from '@/lib/server/referral-sides';
 import { Agent } from '@/models/agent';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
@@ -28,15 +29,19 @@ type OperationalPayment = {
   usedAssignedAgent?: boolean | null;
   agentId?: Types.ObjectId | null;
   propertyAddress?: string | null;
-  side?: 'buy' | 'sell';
+  side?: 'buy' | 'sell' | null;
 };
 
-type OperationalReferral = {
+type OperationalReferral = ReferralAgentSlots & {
   _id: Types.ObjectId;
   borrower?: { name?: string | null };
   assignedAgent?: Types.ObjectId | null;
+  buySideAgent?: Types.ObjectId | null;
+  sellSideAgent?: Types.ObjectId | null;
   origin?: string | null;
   endorser?: string | null;
+  clientType?: string | null;
+  dealSide?: 'buy' | 'sell' | null;
 };
 
 type OperationalAgent = {
@@ -136,13 +141,14 @@ export async function buildOperationalReportSections({
   const referralIds = Array.from(new Set(payments.map((payment) => payment.referralId.toString())));
   const referrals = referralIds.length > 0
     ? await Referral.find({ _id: { $in: referralIds.map((id) => new Types.ObjectId(id)) }, deletedAt: null })
-      .select('_id borrower.name assignedAgent origin endorser')
+      .select('_id borrower.name assignedAgent buySideAgent sellSideAgent origin endorser clientType dealSide inboundEmail ahaBucket org')
       .lean<OperationalReferral[]>()
     : [];
   const referralMap = new Map(referrals.map((referral) => [referral._id.toString(), referral]));
   const agentIds = Array.from(new Set([
     ...payments.map((payment) => payment.agentId?.toString()),
-    ...referrals.map((referral) => referral.assignedAgent?.toString())
+    ...referrals.flatMap((referral) => [referral.assignedAgent, referral.buySideAgent, referral.sellSideAgent]
+      .map((id) => id?.toString()))
   ].filter((id): id is string => Boolean(id))));
   const agents = agentIds.length > 0
     ? await Agent.find({ _id: { $in: agentIds.map((id) => new Types.ObjectId(id)) } })
@@ -156,8 +162,9 @@ export async function buildOperationalReportSections({
     const referral = referralMap.get(payment.referralId.toString());
     const closingDay = operationalClosingDay(payment.closingDate);
     if (!referral || !closingDay) return [];
+    const referralChannel = getReferralDesignation(referral, designationMap);
+    if (network !== 'ALL' && referralChannel !== network) return [];
     const designation = getPaymentAgentDesignation({ ...payment, referral }, designationMap);
-    if (network !== 'ALL' && designation !== network) return [];
     const agentId = payment.agentId ?? referral.assignedAgent;
     return [{
       payment,
@@ -212,7 +219,7 @@ export async function buildOperationalReportSections({
         ...upcoming.map((entry): ReportRow => ({
           label: dealLabel(entry),
           value: formatDay(entry.closingDay),
-          description: `${agentDescription(entry)} · ${entry.payment.side === 'sell' ? 'Sell-side' : 'Buy-side'} · ${DEAL_STATUS_LABELS[entry.payment.status]}`,
+          description: `${agentDescription(entry)} · ${(entry.payment.side ?? pickPrimarySideForReferral(entry.referral)) === 'sell' ? 'Sell-side' : 'Buy-side'} · ${DEAL_STATUS_LABELS[entry.payment.status]}`,
           links: dealLinks(entry)
         }))
       ]

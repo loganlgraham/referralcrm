@@ -29,6 +29,28 @@ export function safePercent(numerator: number, denominator: number): number {
   return (numerator / denominator) * 100;
 }
 
+export interface AttachRateSummary {
+  eligibleDeals: number;
+  attachedDeals: number;
+  outsideDeals: number;
+  missingInformationDeals: number;
+  rate: number | null;
+}
+
+/** Unknown selections are not evidence that a closed deal used someone outside the network. */
+export function summarizeAttachRate(values: readonly (boolean | null | undefined)[]): AttachRateSummary {
+  const attachedDeals = values.filter((value) => value === true).length;
+  const outsideDeals = values.filter((value) => value === false).length;
+  const knownDeals = attachedDeals + outsideDeals;
+  return {
+    eligibleDeals: values.length,
+    attachedDeals,
+    outsideDeals,
+    missingInformationDeals: values.length - knownDeals,
+    rate: knownDeals > 0 ? (attachedDeals / knownDeals) * 100 : null
+  };
+}
+
 /**
  * Clamp a percentage-like value to [0, 100].
  */

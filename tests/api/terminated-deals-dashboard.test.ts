@@ -135,7 +135,7 @@ const dealsById = {
     referralFeeBasisPoints: 2500
   }),
   legacyBothSidesReferralFeeOnly: makeTerminatedPayment(
-    { invoiceDate: now, side: 'sell' },
+    { invoiceDate: now, side: 'sell', terminatedReason: null },
     { clientType: 'Both', referralFeeDueCents: 500_000 }
   ),
   terminatedLastPeriod: makeTerminatedPayment({
@@ -179,6 +179,8 @@ describe('Terminated Deals card lost referral fees', () => {
         terminatedDeals: {
           totalLostReferralFeeCents: number;
           totalDeals: number;
+          estimatedDateDeals: number;
+          breakdown: Array<{ value: number }>;
           deals: Array<{ id: string; lostReferralFeeCents: number }>;
         };
       };
@@ -189,6 +191,8 @@ describe('Terminated Deals card lost referral fees', () => {
     expect(actualById).toEqual(expectedLostFeeById);
     expect(actualById.has(dealsById.terminatedLastPeriod._id.toString())).toBe(false);
     expect(card.totalDeals).toBe(expectedLostFeeById.size);
+    expect(card.estimatedDateDeals).toBe(2);
+    expect(card.breakdown.reduce((sum, reason) => sum + reason.value, 0)).toBe(card.totalDeals);
     expect(card.totalLostReferralFeeCents).toBe(expectedTotalCents);
     expect(card.totalLostReferralFeeCents).toBe(
       card.deals.reduce((sum, deal) => sum + deal.lostReferralFeeCents, 0)
