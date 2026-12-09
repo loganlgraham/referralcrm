@@ -8,7 +8,7 @@ import { LenderMC } from '@/models/lender';
 import { escapeHtml } from '@/lib/email-templates/escape';
 import { renderEmailHtml } from '@/lib/email-templates/layout';
 import { EMAIL_COLORS, EMAIL_FONT_STACK } from '@/lib/email-templates/tokens';
-import { getReferralDesignation as sharedGetReferralDesignation } from '@/lib/server/referral-designation';
+import { getPaymentAgentDesignation, getReferralDesignation as sharedGetReferralDesignation } from '@/lib/server/referral-designation';
 import { resolveDealSideForMetrics } from '@/lib/server/referral-sides';
 import { resolveOriginalLenderId } from '@/lib/server/referral-transfer';
 
@@ -147,7 +147,6 @@ function buildDashboardApiUrl(input: BuildDashboardReportInput, range: ReportRan
   const dashboardKey = input.reportTimeframe === 'All' ? 'all' : 'custom';
   url.searchParams.set('timeframe', dashboardKey);
   url.searchParams.set('network', input.network ?? 'ALL');
-  url.searchParams.set('networkBasis', 'referral');
 
   if (dashboardKey === 'custom') {
     if (range.start) url.searchParams.set('start', range.start.toISOString());
@@ -250,11 +249,17 @@ function referralDateFilter(range: ReportRange): Record<string, unknown> {
   return conditions.length ? { $expr: { $and: conditions } } : {};
 }
 
-async function loadDesignationMap(referrals: ReferralLite[]): Promise<Map<string, Designation | null>> {
-  const ids = new Set(referrals.flatMap((referral) =>
-    [referral.assignedAgent, referral.buySideAgent, referral.sellSideAgent]
-      .flatMap((id) => id ? [id.toString()] : [])
-  ));
+async function loadDesignationMap(
+  referrals: ReferralLite[],
+  paymentAgentIds: (Types.ObjectId | null | undefined)[] = []
+): Promise<Map<string, Designation | null>> {
+  const ids = new Set([
+    ...referrals.flatMap((referral) =>
+      [referral.assignedAgent, referral.buySideAgent, referral.sellSideAgent]
+        .flatMap((id) => id ? [id.toString()] : [])
+    ),
+    ...paymentAgentIds.flatMap((id) => id ? [id.toString()] : [])
+  ]);
   if (!ids.size) return new Map();
   const agents = await Agent.find({ _id: { $in: Array.from(ids, (id) => new Types.ObjectId(id)) } })
     .select('ahaDesignation')
@@ -367,6 +372,7 @@ const EMPTY_CONTRACT_PARTICIPATION: ContractParticipationCounts = { agentOnly: 0
 type ContractPayment = {
   _id?: Types.ObjectId;
   referralId: Types.ObjectId;
+  agentId?: Types.ObjectId | null;
   usedAssignedAgent?: boolean | null;
   usedAfc?: boolean | null;
   side?: 'buy' | 'sell' | null;
@@ -417,7 +423,7 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
   const filter = { ...dateFilter, status: { $ne: 'terminated' } };
 
   const payments = await Payment.find(filter)
-    .select('_id referralId usedAssignedAgent usedAfc side underContractDate createdAt')
+    .select('_id referralId agentId usedAssignedAgent usedAfc side underContractDate createdAt')
     .lean<ContractPayment[]>();
 
   if (payments.length === 0) {
@@ -476,7 +482,7 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
     if (!existing || compareContracts(payment, existing) > 0) latestByReferral.set(id, payment);
   }
 
-  const designationByAgent = await loadDesignationMap(referrals);
+  const designationByAgent = await loadDesignationMap(referrals, Array.from(latestByReferral.values(), (payment) => payment.agentId));
 
   const totalIds = new Set<string>();
   const participation: ContractParticipationCounts = { ...EMPTY_CONTRACT_PARTICIPATION };
@@ -484,9 +490,9 @@ async function countReferralsEnteredUnderContract(range: ReportRange, network: N
   for (const p of latestByReferral.values()) {
     const refId = p.referralId.toString();
     const referral = referralById.get(refId);
-    const referralChannel = referral ? sharedGetReferralDesignation(referral, designationByAgent) : null;
-    if (!matchesNetwork(referralChannel, network)) continue;
-    if (!totalIds.has(refId)) byChannel[channelLabel(referralChannel)] += 1;
+    const dealChannel = getPaymentAgentDesignation({ ...p, referral }, designationByAgent);
+    if (!matchesNetwork(dealChannel, network)) continue;
+    if (!totalIds.has(refId)) byChannel[channelLabel(dealChannel)] += 1;
     totalIds.add(refId);
     participation[contractParticipation(p)] += 1;
   }
@@ -509,7 +515,7 @@ function closeRateRow(label: string, summary: DashboardSummary, explain = false)
   return {
     label,
     value: formatPercent(summary.closeRate),
-    description: explain ? `${counts}. Closed deals using the assigned agent, from referrals received in this period, regardless of closing date. A referral can contribute more than one closed deal.` : counts
+    description: explain ? `${counts}. Closed deals using the assigned agent, from referrals received in this period, regardless of closing date. Monthly rates credit the month the referral was received. A referral can contribute more than one closed deal.` : counts
   };
 }
 
@@ -546,6 +552,7 @@ function buildSections(args: {
         sections.push({
           id: metric,
           title: METRIC_LABEL_MAP[metric],
+          description: 'Channels follow the assigned agent’s designation. The original intake channel is used when no agent designation is available.',
           rows: [
             closeRateRow('Close rate', summary, true),
             ...channelRows
@@ -558,7 +565,7 @@ function buildSections(args: {
           id: metric,
           title: METRIC_LABEL_MAP[metric],
           rows: [
-            { label: 'Referrals entering contract', value: String(args.underContract.total), description: 'One buy-side referral per period, using its most recent non-terminated contract in this window.' },
+            { label: 'Referrals entering contract', value: String(args.underContract.total), description: 'One buy-side referral per period, using its most recent non-terminated contract in this window. Channels follow the agent on that deal.' },
             ...Object.entries(args.underContract.byChannel)
               .filter(([channel, count]) => channel !== 'Unclassified' || count > 0)
               .map(([label, count]) => ({ label, value: String(count) })),
@@ -603,7 +610,7 @@ function buildSections(args: {
         sections.push({
           id: 'deals',
           title: METRIC_LABEL_MAP.deals,
-          description: `Closed deals use the selected period. Pipeline figures include all current activity as of ${asOf}, regardless of referral or contract date.`,
+          description: `Closed deals are counted by closing date and the agent on each deal. Pipeline figures include all current activity as of ${asOf}, regardless of referral or contract date.`,
           rows: [
             { label: 'Closed deals using the assigned agent', value: String(summary.dealsClosedInTimeframe ?? summary.dealsClosed ?? 0), description: 'Closing date falls in the selected period.' },
             { label: 'Clients still shopping', value: pipeline ? String(pipeline.shoppingReferrals) : '—', description: 'Active referrals without an open contract.' },
@@ -659,7 +666,7 @@ function buildSections(args: {
         sections.push({
           id: 'attachRate',
           title: METRIC_LABEL_MAP.attachRate,
-          description: 'Deals closed in this period. AFC includes buyers only; agent rates are grouped by referral channel. Missing choices do not count as outside providers.',
+          description: 'Deals with a closing date in this period. AFC includes buyers only; agent rates follow the agent on each deal. Missing choices do not count as outside providers.',
           rows: rateRows
         });
         break;
@@ -698,7 +705,7 @@ function buildSections(args: {
         sections.push({
           id: 'network',
           title: METRIC_LABEL_MAP.network,
-          description: 'All referrals received in this period. Unpaired means no mortgage consultant is assigned; unclassified means a consultant is assigned but the channel is unknown.',
+          description: 'All referrals received in this period, grouped by the assigned agent’s designation, with the original intake channel as a fallback. Unpaired means no mortgage consultant is assigned; unclassified means a consultant is assigned but the channel is unknown.',
           rows: [
             { label: 'Referrals received', value: String(Object.values(args.network).reduce((total, count) => total + count, 0)) },
             ...ordered.filter((bucket) => bucket !== 'Unclassified' || args.network[bucket] > 0)

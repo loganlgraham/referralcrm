@@ -71,6 +71,7 @@ import {
 import { SLA_THRESHOLDS } from '@/utils/sla-insights';
 import {
   getPaymentAgentDesignation as sharedGetPaymentAgentDesignation,
+  getPaymentAgentId,
   getReferralDesignation as sharedGetReferralDesignation,
   type NetworkDesignation
 } from '@/lib/server/referral-designation';
@@ -165,6 +166,9 @@ interface AggregatedPayment {
     commissionBasisPoints?: number;
     ahaBucket?: 'AHA' | 'AHA_OOS' | null;
     assignedAgent?: Types.ObjectId | null;
+    buySideAgent?: Types.ObjectId | null;
+    sellSideAgent?: Types.ObjectId | null;
+    inboundEmail?: { channel?: string | null; routeHint?: string | null; messageId?: string | null };
     lender?: Types.ObjectId | null;
     status?: string;
     preApprovalAmountCents?: number;
@@ -208,6 +212,7 @@ interface DashboardReferral {
   referralFeeBasisPoints?: number;
   commissionBasisPoints?: number;
   ahaBucket?: 'AHA' | 'AHA_OOS' | null;
+  inboundEmail?: { channel?: string | null; routeHint?: string | null; messageId?: string | null };
   assignedAgent?: Types.ObjectId | null;
   buySideAgent?: Types.ObjectId | null;
   sellSideAgent?: Types.ObjectId | null;
@@ -601,14 +606,7 @@ function resolvePaymentReceivedDate(payment: AggregatedPayment): Date | null {
 }
 
 function dealClosingDateInput(payment: AggregatedPayment): DealClosingDateInput {
-  return {
-    closingDate: payment.closingDate,
-    lastClosedAt: payment.referral?.sla?.lastClosedAt ?? null,
-    status: payment.status,
-    paidDate: payment.paidDate,
-    invoiceDate: payment.invoiceDate,
-    updatedAt: payment.updatedAt
-  };
+  return { closingDate: payment.closingDate };
 }
 
 /** Closing date for closed-deal counts and generated revenue. */
@@ -809,7 +807,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const context = createDashboardContext(request);
   const { referralMatch, timeframe } = context;
-  const useReferralChannel = request.nextUrl.searchParams.get('networkBasis') === 'referral';
 
   const role = isInternalAdmin ? 'admin' : session?.user?.role ?? (isCronAdmin ? 'admin' : null);
   const userId = session?.user?.id;
@@ -1116,6 +1113,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           commissionBasisPoints: '$referral.commissionBasisPoints',
           ahaBucket: '$referral.ahaBucket',
           assignedAgent: '$referral.assignedAgent',
+          buySideAgent: '$referral.buySideAgent',
+          sellSideAgent: '$referral.sellSideAgent',
+          inboundEmail: '$referral.inboundEmail',
           lender: '$referral.lender',
           status: '$referral.status',
           preApprovalAmountCents: '$referral.preApprovalAmountCents',
@@ -1190,7 +1190,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     if (referral.sellSideAgent) agentIds.add(referral.sellSideAgent.toString());
   });
 
-  filteredPayments.forEach((payment) => {
+  // Closing and cohort metrics include deals paid or edited outside the window.
+  // Their deal agents still need to be available for reporting classification.
+  paymentsWithMetric.forEach((payment) => {
     if (payment.referral?.lender) lenderIds.add(payment.referral.lender.toString());
     if (payment.referral?.assignedAgent) agentIds.add(payment.referral.assignedAgent.toString());
     if (payment.agentId) agentIds.add(payment.agentId.toString());
@@ -1261,13 +1263,9 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const getReferralDesignation = (referral: DashboardReferral): NetworkDesignation | null =>
     sharedGetReferralDesignation(referral, agentDesignationMap);
 
-  const referralById = new Map(referrals.map((referral) => [referral._id.toString(), referral]));
-  // Reports filter every module by the intake referral channel. The interactive
-  // dashboard retains its existing agent-attributed deal and revenue view.
-  const getPaymentNetworkDesignation = (payment: AggregatedPayment): NetworkDesignation | null =>
-    useReferralChannel
-      ? sharedGetReferralDesignation(referralById.get(payment.referral._id.toString()) ?? payment.referral, agentDesignationMap)
-      : getAgentDesignation(payment);
+  // Email, CSV and dashboard deal metrics all follow the agent on that deal.
+  // Intake routing remains owned by referral-routing.ts and is never changed here.
+  const getPaymentNetworkDesignation = getAgentDesignation;
 
   const selectedNetworks = context.networkFilter;
   const matchesNetwork = (designation: NetworkDesignation | null) => {
@@ -1296,9 +1294,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     context.networkFilter === null
       ? referrals
       : referrals.filter((referral) => matchesNetwork(getReferralDesignation(referral)));
-  // Close-rate numerators follow the same referral channel as their denominator.
-  // An AHA OOS intake closed by an AHA agent still belongs to the AHA OOS cohort.
-  // Agent-attributed closing and revenue metrics continue using paymentsByNetwork.
+  // Close rates follow the assigned-agent referral cohort in both numerator and
+  // denominator. Individual closing/revenue counts use the agent on each deal.
   const referralCohortPayments = selectReferralCohortPayments(paymentsWithMetric, referralsByNetwork);
 
   // M-1: anchor the referral-in-timeframe check on min(referralDate, createdAt)
@@ -1342,21 +1339,14 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const state = await resolveReferralState(referral as ReferralForState);
     referralRequestsByStateMap.set(state, (referralRequestsByStateMap.get(state) ?? 0) + 1);
   }
-  // Close rate calculation: For accurate close rate, we need to match deals to referrals
-  // created in the timeframe, not just deals closed in the timeframe.
-  // This ensures we're measuring "of referrals created this period, how many closed?"
-  // Use paymentsByNetwork (all payments) to count deals from referrals created in timeframe,
-  // regardless of when the deal closed (cohort-based calculation)
+  // A later closing belongs to the cohort when the referral was received.
+  // Its closing date only determines closing-volume metrics, not conversion.
   const filteredReferralIds = new Set(filteredReferrals.map((r) => r._id.toString()));
   
-  const dealsClosedForCloseRate = paymentsByNetwork.filter(
-    (payment) =>
-      isClosedDealEligible(payment) &&
-      filteredReferralIds.has(payment.referral._id.toString())
-  );
   const channelCohortClosedDeals = referralCohortPayments.filter(
     (payment) => isClosedDealEligible(payment) && filteredReferralIds.has(payment.referral._id.toString())
   );
+  const dealsClosedForCloseRate = channelCohortClosedDeals;
 
   // Deals closed in the selected period: closing date, not the day the deal
   // was marked paid or invoiced. Payment Received still counts — the status
@@ -1367,9 +1357,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       isDealClosedInWindow(dealClosingDateInput(payment), timeframeStart, timeframeEnd)
   );
   const allClosedDealsInNetwork = paymentsByNetwork.filter((payment) => CLOSED_DEAL_STATUSES.has(payment.status));
-  // MC closed-deal leaderboards use the same closing-date window. The fallback
-  // inside resolveDealClosingDate applies only when a payment has no closing
-  // date and no last-closed time.
+  // MC closed-deal leaderboards use the same recorded closing-date window.
   const allClosedDealsInTimeframe = allClosedDealsInNetwork.filter((payment) =>
     isDealClosedInWindow(dealClosingDateInput(payment), timeframeStart, timeframeEnd)
   );
@@ -1801,6 +1789,8 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   });
   paymentsByNetwork.forEach((payment) => {
     if (payment.metricDate) monthCandidates.push(utcToZonedTime(payment.metricDate, DASHBOARD_TIME_ZONE));
+    const closingDate = resolveClosingDate(payment);
+    if (closingDate) monthCandidates.push(utcToZonedTime(closingDate, DASHBOARD_TIME_ZONE));
   });
 
   const preApprovalMetrics = await PreApprovalMetric.find()
@@ -1946,24 +1936,41 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     dealTimeframeMap.set(key, current);
   });
 
-  // Close rate per bucket: deals whose referral is anchored in that bucket.
-  // Use the referral-channel cohort to count deals from referrals anchored in each bucket,
-  // regardless of when the deal closed (cohort-based calculation)
-  const dealsClosedByReferralBucket = new Map<string, number>();
-  referralCohortPayments.forEach((payment) => {
-    if (!isClosedDealEligible(payment)) return;
+  // Always show close-rate trends by the month the referral was received.
+  // The selected date window still bounds both sides of each month's cohort.
+  const cohortTimeframe: TimeframeInfo = {
+    ...timeframe,
+    key: 'year',
+    start: timeframe.start ?? zonedTimeToUtc(earliestMonth, DASHBOARD_TIME_ZONE),
+    end: timeframe.end ?? new Date()
+  };
+  const cohortReferralsByMonth = new Map<string, number>();
+  filteredReferrals.forEach((referral) => {
+    const anchor = getReferralTimeframeAnchor(referral);
+    if (!anchor) return;
+    const key = getTimeframeBucketKey(anchor, cohortTimeframe);
+    cohortReferralsByMonth.set(key, (cohortReferralsByMonth.get(key) ?? 0) + 1);
+  });
+  const cohortClosedByMonth = new Map<string, number>();
+  channelCohortClosedDeals.forEach((payment) => {
     const cohortAnchor = getReferralTimeframeAnchor(payment.referral);
     if (!cohortAnchor) return;
-    const key = getTimeframeBucketKey(cohortAnchor, context.timeframe);
-    dealsClosedByReferralBucket.set(key, (dealsClosedByReferralBucket.get(key) ?? 0) + 1);
+    const key = getTimeframeBucketKey(cohortAnchor, cohortTimeframe);
+    cohortClosedByMonth.set(key, (cohortClosedByMonth.get(key) ?? 0) + 1);
   });
+  const closeRateTrend = buildTimeframeBuckets(cohortTimeframe).map((bucket) => ({
+    key: bucket.key,
+    label: bucket.label,
+    value: Number(computeCohortCloseRate(
+      cohortClosedByMonth.get(bucket.key) ?? 0,
+      cohortReferralsByMonth.get(bucket.key) ?? 0
+    ).toFixed(1))
+  }));
 
   const mainTrends = timeframeBuckets.map((bucket) => {
     const referralStats = referralTimeframeMap.get(bucket.key) ?? { total: 0, transfers: 0 };
     const dealStats = dealTimeframeMap.get(bucket.key) ?? { dealsClosed: 0, revenueReceivedCents: 0 };
     const generatedStats = generatedByTimeframe.get(bucket.key) ?? { dealsClosed: 0, revenueGeneratedCents: 0 };
-    const dealsClosedForCloseRate = dealsClosedByReferralBucket.get(bucket.key) ?? 0;
-    const closeRate = computeCohortCloseRate(dealsClosedForCloseRate, referralStats.total);
     return {
       key: bucket.key,
       label: bucket.label,
@@ -1971,8 +1978,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       mcTransfers: referralStats.transfers,
       dealsClosed: dealStats.dealsClosed,
       revenueReceivedCents: dealStats.revenueReceivedCents,
-      revenueGeneratedCents: generatedStats.revenueGeneratedCents,
-      closeRate: Number(closeRate.toFixed(1))
+      revenueGeneratedCents: generatedStats.revenueGeneratedCents
     };
   });
 
@@ -2114,7 +2120,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const serializeLostDeal = (payment: AggregatedPayment) => {
     const refId = payment.referral._id.toString();
-    const agentId = (payment.agentId ?? payment.referral?.assignedAgent)?.toString() ?? null;
+    const agentId = getPaymentAgentId(payment);
     const mcId = payment.referral?.lender?.toString() ?? null;
     return {
       id: payment._id.toString(),
@@ -2141,7 +2147,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
 
   const serializePendingClosing = (payment: AggregatedPayment) => {
     const refId = payment.referral._id.toString();
-    const agentId = (payment.agentId ?? payment.referral?.assignedAgent)?.toString() ?? null;
+    const agentId = getPaymentAgentId(payment);
     const mcId = payment.referral?.lender?.toString() ?? null;
     return {
       id: payment._id.toString(),
@@ -2183,7 +2189,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     extras?: { daysClosedToPaid?: number | null }
   ) => {
     const refId = payment.referral._id.toString();
-    const agentId = (payment.agentId ?? payment.referral?.assignedAgent)?.toString() ?? null;
+    const agentId = getPaymentAgentId(payment);
     const mcId = payment.referral?.lender?.toString() ?? null;
     const expectedAmountCents = payment.expectedAmountCents ?? 0;
     const receivedAmountCents = payment.receivedAmountCents ?? 0;
@@ -2474,6 +2480,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   const mcOutsideLenderLossMap = new Map<string, number>();
   // MC composite KEY metrics: closed buy-side deals with/without AFC / assigned agent.
   const mcDealsWithAfcMap = new Map<string, number>();
+  const cohortAfcClosedByMc = new Map<string, number>();
+  referralCohortPayments.forEach((payment) => {
+    if (!CLOSED_DEAL_STATUSES.has(payment.status) || payment.usedAfc !== true ||
+      isSellSideMetricsPayment(payment) || !filteredReferralIds.has(payment.referral._id.toString())) return;
+    const key = payment.referral.lender?.toString() ?? 'unassigned';
+    cohortAfcClosedByMc.set(key, (cohortAfcClosedByMc.get(key) ?? 0) + 1);
+  });
   const mcDealsWithoutAfcMap = new Map<string, number>();
   const mcDealsWithoutAssignedAgentMap = new Map<string, number>();
   // MC Close Effectiveness card: share of an MC's closed deals that kept AFC even
@@ -2948,14 +2961,15 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     const dealsWithoutAfc = mcDealsWithoutAfcMap.get(id) ?? 0;
     const dealsWithoutAssignedAgent = mcDealsWithoutAssignedAgentMap.get(id) ?? 0;
 
-    // AFC conversion rates: period AFC closings over period referrals / deals
-    // created. Omit when denom is 0 so composite uses neutral fill.
+    // Referral conversion follows the received cohort; closing-volume metrics
+    // continue using closedDealsWithAfc from the closing-date window.
     if (referralsForMc > 0) {
-      const afcCloseRate = (closedDealsWithAfc / referralsForMc) * 100;
+      const cohortAfcClosings = cohortAfcClosedByMc.get(id) ?? 0;
+      const afcCloseRate = computeCohortCloseRate(cohortAfcClosings, referralsForMc);
       mcKpiRaw.afcCloseRate.set(id, afcCloseRate);
       mcKpiDisplayMap.afcCloseRate.set(
         id,
-        `${afcCloseRate.toFixed(1)}% (${closedDealsWithAfc}/${referralsForMc})`
+        `${afcCloseRate.toFixed(1)}% (${cohortAfcClosings}/${referralsForMc})`
       );
     }
     if (dealCount > 0) {
@@ -3808,7 +3822,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
       }
     });
 
-    bucketAllNetworkPayments.forEach((payment) => {
+    referralCohortPayments.forEach((payment) => {
       const referralId = payment.referral?._id?.toString();
       if (!referralId || !bucketReferralIds.has(referralId) || !isClosedDealEligible(payment)) {
         return;
@@ -4585,7 +4599,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         revenue: mainTrends.map((entry) => ({ key: entry.key, label: entry.label, value: entry.revenueReceivedCents })),
         revenueGenerated: mainTrends.map((entry) => ({ key: entry.key, label: entry.label, value: entry.revenueGeneratedCents })),
         deals: mainTrends.map((entry) => ({ key: entry.key, label: entry.label, value: entry.dealsClosed })),
-        closeRate: mainTrends.map((entry) => ({ key: entry.key, label: entry.label, value: entry.closeRate })),
+        closeRate: closeRateTrend,
         referrals: referralsTrend
       },
       revenueBySource,

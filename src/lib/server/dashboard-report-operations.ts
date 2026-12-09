@@ -6,7 +6,7 @@ import { DEAL_STATUS_LABELS, type DealStatus } from '@/constants/deals';
 import { operationalClosingDay } from '@/lib/closing-day';
 import type { DashboardReportMetricId, NetworkFilter } from '@/lib/dashboard-report-config';
 import type { ReportRow, ReportSection } from '@/lib/server/dashboard-report';
-import { getPaymentAgentDesignation, getReferralDesignation, type NetworkDesignation, type ReferralAgentSlots } from '@/lib/server/referral-designation';
+import { getPaymentAgentDesignation, getPaymentAgentId, type NetworkDesignation, type ReferralAgentSlots } from '@/lib/server/referral-designation';
 import { pickPrimarySideForReferral } from '@/lib/server/referral-sides';
 import { Agent } from '@/models/agent';
 import { Payment } from '@/models/payment';
@@ -154,10 +154,9 @@ export async function buildOperationalReportSections({
     const referral = referralMap.get(payment.referralId.toString());
     const closingDay = operationalClosingDay(payment.closingDate);
     if (!referral || !closingDay) return [];
-    const referralChannel = getReferralDesignation(referral, designationMap);
-    if (network !== 'ALL' && referralChannel !== network) return [];
     const designation = getPaymentAgentDesignation({ ...payment, referral }, designationMap);
-    const agentId = payment.agentId ?? referral.assignedAgent;
+    if (network !== 'ALL' && designation !== network) return [];
+    const agentId = getPaymentAgentId({ ...payment, referral });
     return [{
       payment,
       referral,

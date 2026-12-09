@@ -6,6 +6,8 @@
  * reference implementations so metric definitions don't drift between tabs.
  */
 
+import { closingDateInputToIso, operationalClosingDay } from '@/lib/closing-day';
+
 /**
  * Compute a simple cohort close rate as a percentage.
  *
@@ -104,34 +106,14 @@ export interface DealClosingDateInput {
   updatedAt?: Date | string | null;
 }
 
-function toValidDate(value: Date | string | null | undefined): Date | null {
-  if (value == null || value === '') return null;
-  const date = value instanceof Date ? value : new Date(value);
-  if (Number.isNaN(date.getTime())) return null;
-  return date;
-}
-
 /**
- * When a deal closed. Prefers the closing date, then the referral's last
- * closed time, then the paid date (paid deals), invoice date, or last edit.
- * The paid date is only a fallback so a later payment does not move the close.
+ * The recorded closing day, normalized to Mountain midnight. Preserve date-only
+ * imports. Payment, invoice and edit timestamps cannot establish a closing date;
+ * a referral's last close can belong to a different buy/sell deal.
  */
 export function resolveDealClosingDate(input: DealClosingDateInput): Date | null {
-  const closingDate = toValidDate(input.closingDate);
-  if (closingDate) return closingDate;
-
-  const lastClosedAt = toValidDate(input.lastClosedAt);
-  if (lastClosedAt) return lastClosedAt;
-
-  if (input.status === 'paid') {
-    const paidDate = toValidDate(input.paidDate);
-    if (paidDate) return paidDate;
-  }
-
-  const invoiceDate = toValidDate(input.invoiceDate);
-  if (invoiceDate) return invoiceDate;
-
-  return toValidDate(input.updatedAt);
+  const day = operationalClosingDay(input.closingDate);
+  return day ? new Date(closingDateInputToIso(day)) : null;
 }
 
 /**

@@ -2449,7 +2449,7 @@ function MainDashboard({
           formatValue={formatCurrency}
         />
         <LineChartCard title="Deals closed" data={data.trends.deals} formatValue={(value) => formatNumber(Math.round(value))} color="hsl(var(--warning))" />
-        <LineChartCard title="Close rate" data={data.trends.closeRate} formatValue={(value) => `${value.toFixed(1)}%`} color="hsl(var(--accent))" />
+        <LineChartCard title="Close rate by referral received month" data={data.trends.closeRate} formatValue={(value) => `${value.toFixed(1)}%`} color="hsl(var(--accent))" />
         <LineChartCard title="Referrals received" data={data.trends.referrals} formatValue={(value) => formatNumber(Math.round(value))} color="hsl(var(--info))" />
       </div>
 

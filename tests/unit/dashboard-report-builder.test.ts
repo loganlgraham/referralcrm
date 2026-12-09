@@ -402,7 +402,7 @@ describe('buildDashboardReport', () => {
     expect(fetchMock.mock.calls.map(([url]) => new URL(String(url)).searchParams.get('network')).sort()).toEqual(['AGIT', 'AHA', 'AHA_OOS', 'ALL']);
   });
 
-  it('groups transferred referrals by their intake channel and respects the selected channel filter', async () => {
+  it('groups transferred referrals by assigned agent designation ahead of intake channel', async () => {
     const lenderId = new Types.ObjectId();
     const agentId = new Types.ObjectId();
     const referrals = [
@@ -413,24 +413,56 @@ describe('buildDashboardReport', () => {
     agentFindMock.mockReturnValue(buildLeanQuery([{ _id: agentId, ahaDesignation: 'AGIT' }]));
     lenderFindMock.mockReturnValue(buildLeanQuery([{ _id: lenderId, name: 'Example MC' }]));
     const report = await buildDashboardReport({
-      reportName: 'Transfers', reportTimeframe: 'Last week', metrics: ['preApprovals'], network: 'AHA_OOS',
+      reportName: 'Transfers', reportTimeframe: 'Last week', metrics: ['preApprovals'], network: 'AGIT',
       origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
     });
     const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
-    expect(rows).toEqual({ 'Total transfers': '1', 'Example MC': '1 transfer' });
+    expect(rows).toEqual({ 'Total transfers': '2', 'Example MC': '2 transfers' });
   });
 
-  it('breaks contracts down by referral channel even when the closing agent has another designation', async () => {
+  it('loads and credits the selected contract agent ahead of the referral agent and intake channel', async () => {
     const referralId = new Types.ObjectId();
     const agentId = new Types.ObjectId();
+    const referralAgentId = new Types.ObjectId();
     paymentFindMock.mockReturnValue(buildLeanQuery([
       { referralId, agentId, usedAssignedAgent: true, side: 'buy' },
       { referralId, agentId, usedAssignedAgent: true, side: 'buy' }
     ]));
     referralFindMock.mockReturnValue(buildLeanQuery([
-      { _id: referralId, assignedAgent: agentId, origin: 'admin', inboundEmail: { channel: 'AHA_OOS' } }
+      { _id: referralId, assignedAgent: referralAgentId, origin: 'admin', inboundEmail: { channel: 'AHA_OOS' } }
     ]));
-    agentFindMock.mockReturnValue(buildLeanQuery([{ _id: agentId, ahaDesignation: 'AGIT' }]));
+    agentFindMock.mockReturnValue(buildLeanQuery([
+      { _id: agentId, ahaDesignation: 'AGIT' },
+      { _id: referralAgentId, ahaDesignation: 'AHA' }
+    ]));
+    const report = await buildDashboardReport({
+      reportName: 'Contracts', reportTimeframe: 'Last week', metrics: ['contracts'], network: 'AGIT',
+      origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
+    });
+    const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
+    expect(rows['Referrals entering contract']).toBe('1');
+    expect(rows['AHA OOS']).toBe('0');
+    expect(rows.AHA).toBe('0');
+    expect(rows.AGIT).toBe('1');
+    expect(rows['Missing information']).toBe('1');
+    expect(agentFindMock).toHaveBeenCalledWith({ _id: { $in: expect.arrayContaining([agentId, referralAgentId]) } });
+  });
+
+  it('uses the buy-side agent for a contract on a Both referral when the payment agent is missing', async () => {
+    const referralId = new Types.ObjectId();
+    const assignedAgentId = new Types.ObjectId();
+    const buySideAgentId = new Types.ObjectId();
+    paymentFindMock.mockReturnValue(buildLeanQuery([
+      { referralId, side: 'buy', usedAssignedAgent: true, usedAfc: true },
+      { referralId, side: 'sell', agentId: assignedAgentId, usedAssignedAgent: true, usedAfc: false }
+    ]));
+    referralFindMock.mockReturnValue(buildLeanQuery([
+      { _id: referralId, assignedAgent: assignedAgentId, buySideAgent: buySideAgentId, sellSideAgent: assignedAgentId, clientType: 'Both', inboundEmail: { channel: 'AHA' } }
+    ]));
+    agentFindMock.mockReturnValue(buildLeanQuery([
+      { _id: assignedAgentId, ahaDesignation: 'AHA' },
+      { _id: buySideAgentId, ahaDesignation: 'AHA_OOS' }
+    ]));
     const report = await buildDashboardReport({
       reportName: 'Contracts', reportTimeframe: 'Last week', metrics: ['contracts'], network: 'AHA_OOS',
       origin: 'https://referrio.app', auth: { kind: 'cookie', cookie: '' }
@@ -438,8 +470,8 @@ describe('buildDashboardReport', () => {
     const rows = Object.fromEntries(report.sections[0].rows.map((row) => [row.label, row.value]));
     expect(rows['Referrals entering contract']).toBe('1');
     expect(rows['AHA OOS']).toBe('1');
-    expect(rows.AGIT).toBe('0');
-    expect(rows['Missing information']).toBe('1');
+    expect(rows.AHA).toBe('0');
+    expect(rows['Both agent and AFC']).toBe('1');
   });
 
   it('preserves deal links and agent designation in HTML, text, and CSV while escaping content', async () => {
@@ -503,6 +535,8 @@ describe('buildDashboardReport', () => {
     expect(rows.find((row) => row.label === 'AHA')?.description).toBe('1 closed deal / 20 referrals');
     expect(rows.find((row) => row.label === 'AGIT')?.description).toBe('No referrals received in this period.');
     expect(rows.find((row) => row.label === 'Unclassified')?.description).toBe('0 closed deals / 10 referrals');
+    expect(rows[0].description).toContain('Monthly rates credit the month the referral was received');
+    expect(report.sections[0].description).toContain('assigned agent’s designation');
   });
 
   it('does not fetch or display other channels when the report is scoped to one channel', async () => {
@@ -514,7 +548,7 @@ describe('buildDashboardReport', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
     const fetchMock = global.fetch as unknown as jest.Mock;
     expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('network')).toBe('AHA');
-    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.get('networkBasis')).toBe('referral');
+    expect(new URL(String(fetchMock.mock.calls[0][0])).searchParams.has('networkBasis')).toBe(false);
     expect(report.sections[0].rows.map((row) => row.label)).toEqual(['Close rate', 'AHA']);
     expect(report.html).not.toContain('AHA OOS');
     expect(report.text).not.toContain('AGIT');

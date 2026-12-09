@@ -156,7 +156,7 @@ describe('operational dashboard report sections', () => {
     expect(section.rows[1].links).toHaveLength(2);
   });
 
-  it('filters by the referral channel while displaying the payment agent and falling back to the referral agent', async () => {
+  it('filters by the payment agent and falls back to the referral agent when missing', async () => {
     const otherAgentId = new Types.ObjectId();
     paymentFind.mockReturnValue(query([
       payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', agentId: otherAgentId }),
@@ -167,12 +167,12 @@ describe('operational dashboard report sections', () => {
       { _id: otherAgentId, name: 'Taylor Agent', ahaDesignation: 'AGIT' }
     ]));
     const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA_OOS', now });
-    expect(section.rows[0].value).toBe('2');
-    expect(section.rows[1].description).toContain('Taylor Agent (AGIT)');
-    expect(section.rows[2].description).toContain('Alex Agent (AHA OOS)');
+    expect(section.rows[0].value).toBe('1');
+    expect(section.rows[1].description).toContain('Alex Agent (AHA OOS)');
+    expect(section.rows).toHaveLength(2);
   });
 
-  it.each(['overduePayments', 'upcomingClosings'] as const)('keeps imported referral channels separate from agent designations in %s', async (metric) => {
+  it.each(['overduePayments', 'upcomingClosings'] as const)('uses agent designation ahead of the imported channel in %s', async (metric) => {
     const otherReferralId = new Types.ObjectId();
     const otherAgentId = new Types.ObjectId();
     const dealFields = metric === 'overduePayments'
@@ -193,8 +193,8 @@ describe('operational dashboard report sections', () => {
 
     const [section] = await buildOperationalReportSections({ metrics: [metric], network: 'AHA', now });
     expect(section.rows).toHaveLength(2);
-    expect(section.rows[1].label).toContain('AHA Client');
-    expect(section.rows[1].description).toContain('Alex Agent (AHA OOS)');
+    expect(section.rows[1].label).toContain('OOS Client');
+    expect(section.rows[1].description).toContain('Taylor Agent (AHA)');
     expect(section.rows[0].value).toBe(metric === 'overduePayments' ? '$2,500 outstanding' : '1');
   });
 
@@ -209,6 +209,31 @@ describe('operational dashboard report sections', () => {
     const [section] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA_OOS', now });
     expect(section.rows[0].value).toBe('1');
     expect(agentFind).toHaveBeenCalledWith({ _id: { $in: [agentId] } });
+    expect(section.rows[1].description).toContain('Alex Agent (AHA OOS)');
+  });
+
+  it('keeps buy and sell deals with their own agent and channel on a Both referral', async () => {
+    const sellAgentId = new Types.ObjectId();
+    referralFind.mockReturnValue(query([
+      { _id: referralId, borrower: { name: 'Keith Both' }, assignedAgent: sellAgentId, buySideAgent: agentId, sellSideAgent: sellAgentId, clientType: 'Both', inboundEmail: { channel: 'AHA' } }
+    ]));
+    paymentFind.mockReturnValue(query([
+      payment({ status: 'under_contract', closingDate: '2026-12-01T07:00:00Z', agentId: null, side: 'buy', propertyAddress: '100 Buy Street' }),
+      payment({ status: 'under_contract', closingDate: '2026-12-02T07:00:00Z', agentId: null, side: 'sell', propertyAddress: '200 Sell Street' })
+    ]));
+    agentFind.mockReturnValue(query([
+      { _id: agentId, name: 'Alex Agent', ahaDesignation: 'AHA_OOS' },
+      { _id: sellAgentId, name: 'Sam Seller', ahaDesignation: 'AHA' }
+    ]));
+
+    const [oos] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA_OOS', now });
+    expect(oos.rows[0].value).toBe('1');
+    expect(oos.rows[1].label).toContain('100 Buy Street');
+    expect(oos.rows[1].description).toContain('Alex Agent (AHA OOS) · Buy-side');
+    const [aha] = await buildOperationalReportSections({ metrics: ['upcomingClosings'], network: 'AHA', now });
+    expect(aha.rows[0].value).toBe('1');
+    expect(aha.rows[1].label).toContain('200 Sell Street');
+    expect(aha.rows[1].description).toContain('Sam Seller (AHA) · Sell-side');
   });
 
   it('labels older seller deals using the referral while preserving an explicit payment side', async () => {

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { Types } from 'mongoose';
 import { GET } from '@/app/api/dashboard/route';
+import { Agent } from '@/models/agent';
 
 /** Mongoose-style query: every builder method chains, and awaiting it resolves to `value`. */
 const chainableQuery = (value: unknown) => {
@@ -212,7 +213,7 @@ describe('report metric populations', () => {
     expect(body.main.trends.revenue.reduce((sum: number, row: { value: number }) => sum + row.value, 0)).toBe(150_000);
   });
 
-  it('keeps report deals and attach rates in the referral channel when the closing agent differs', async () => {
+  it('uses agent classification for report deals and attach rates even when the intake mailbox differs', async () => {
     jest.useFakeTimers().setSystemTime(reportDate);
     const agentId = new Types.ObjectId();
     const referral = makeReferral({
@@ -237,14 +238,112 @@ describe('report metric populations', () => {
     const dashboard = await (await GET(new NextRequest(baseUrl))).json();
     expect(dashboard.main.summary.dealsClosedInTimeframe).toBe(0);
     expect(dashboard.main.terminatedDeals.totalDeals).toBe(0);
-    const report = await (await GET(new NextRequest(`${baseUrl}&networkBasis=referral`))).json();
+    const legacyReport = await (await GET(new NextRequest(`${baseUrl}&networkBasis=referral`))).json();
+    expect(legacyReport.main.summary.dealsClosedInTimeframe).toBe(0);
+    const report = await (await GET(new NextRequest('http://localhost/api/dashboard?timeframe=month&network=AHA'))).json();
     expect(report.main.summary.dealsClosedInTimeframe).toBe(1);
     expect(report.main.terminatedDeals.totalDeals).toBe(1);
     expect(report.main.terminatedDeals.estimatedDateDeals).toBe(0);
-    expect(report.main.summary.attachRates.ahaOos.rate).toBe(100);
-    expect(report.main.summary.attachRates.aha.rate).toBeNull();
+    expect(report.main.summary.attachRates.aha.rate).toBe(100);
+    expect(report.main.summary.attachRates.ahaOos.rate).toBeNull();
     expect(report.main.summary.reportRevenue).toEqual({
       generatedCents: 150_000, receivedCents: 100_000, outstandingCents: 50_000
     });
+  });
+
+  it('counts closing volume in the close month while crediting conversion to the received month', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const referralAgentId = new Types.ObjectId();
+    const historicalDealAgentId = new Types.ObjectId();
+    const lenderId = new Types.ObjectId();
+    agentsFixture = [
+      { _id: referralAgentId, name: 'Assigned OOS', ahaDesignation: 'AHA_OOS' },
+      { _id: historicalDealAgentId, name: 'Closing OOS', ahaDesignation: 'AHA_OOS' }
+    ];
+    const previousYear = makeReferral({ lender: lenderId, assignedAgent: referralAgentId, createdAt: new Date('2026-01-10T18:00:00Z'), referralDate: new Date('2025-12-05T18:00:00Z') });
+    const january = makeReferral({ lender: lenderId, assignedAgent: referralAgentId, createdAt: new Date('2026-01-20T18:00:00Z') });
+    referralsFixture = [previousYear, january];
+    paymentsFixture = [previousYear, january].map((referral) => ({
+      _id: new Types.ObjectId(), referral, agentId: historicalDealAgentId, status: 'paid', side: 'buy',
+      usedAssignedAgent: true, usedAfc: true, expectedAmountCents: 100_000, receivedAmountCents: 100_000,
+      closingDate: new Date('2026-03-10T06:00:00Z'), paidDate: new Date('2026-04-05T06:00:00Z'), updatedAt: reportDate
+    }));
+    const march = await (await GET(new NextRequest('http://localhost/api/dashboard?timeframe=custom&start=2026-03-01&end=2026-03-31&network=AHA_OOS'))).json();
+    expect(march.main.summary).toMatchObject({ dealsClosed: 2, dealsClosedInTimeframe: 2, totalReferrals: 0, cohortClosedDeals: 0, closeRate: 0 });
+    expect(march.main.summary.dealsClosedList).toHaveLength(2);
+    expect(march.main.trends.deals.reduce((sum: number, row: { value: number }) => sum + row.value, 0)).toBe(2);
+    expect(Agent.find).toHaveBeenLastCalledWith({ _id: { $in: expect.arrayContaining([historicalDealAgentId]) } });
+    const januaryReport = await (await GET(new NextRequest('http://localhost/api/dashboard?timeframe=custom&start=2026-01-01&end=2026-01-31&network=AHA_OOS'))).json();
+    expect(januaryReport.main.summary).toMatchObject({ dealsClosedInTimeframe: 0, totalReferrals: 1, cohortClosedDeals: 1, closeRate: 100 });
+    expect(januaryReport.main.trends.closeRate).toEqual([{ key: '2026-01', label: 'Jan 26', value: 100 }]);
+    const mc = januaryReport.mc.kpiLeaderboard.rankedMcs.find((entry: { id: string }) => entry.id === lenderId.toString());
+    expect(mc.kpis.find((entry: { key: string }) => entry.key === 'afcCloseRate'))
+      .toMatchObject({ rawValue: 100, displayValue: '100.0% (1/1)' });
+    expect(januaryReport.main.monthlyReferrals.find((row: { monthKey: string }) => row.monthKey === '2026-01'))
+      .toMatchObject({ totalReferrals: 1 });
+  });
+
+  it('keeps partial-month rate numerators inside the same received-date cohort as the denominator', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const beforeWindow = makeReferral({ createdAt: new Date('2026-01-10T18:00:00Z') });
+    const inWindow = makeReferral({ createdAt: new Date('2026-01-20T18:00:00Z') });
+    const stillShopping = makeReferral({ createdAt: new Date('2026-01-25T18:00:00Z') });
+    referralsFixture = [beforeWindow, inWindow, stillShopping];
+    paymentsFixture = [beforeWindow, inWindow].map((referral) => ({
+      _id: new Types.ObjectId(), referral, status: 'closed', side: 'buy', usedAssignedAgent: true,
+      expectedAmountCents: 100_000, receivedAmountCents: 0, closingDate: new Date('2026-03-10T06:00:00Z'), updatedAt: reportDate
+    }));
+    const body = await (await GET(new NextRequest('http://localhost/api/dashboard?timeframe=custom&start=2026-01-15&end=2026-01-31'))).json();
+    expect(body.main.summary).toMatchObject({ totalReferrals: 2, cohortClosedDeals: 1, closeRate: 50, dealsClosedInTimeframe: 0 });
+    expect(body.main.trends.closeRate).toEqual([{ key: '2026-01', label: 'Jan 26', value: 50 }]);
+  });
+
+  it('attributes mixed purchase and sale closings to their own agents when payment agent IDs are absent', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const buyId = new Types.ObjectId();
+    const sellId = new Types.ObjectId();
+    agentsFixture = [{ _id: buyId, name: 'AHA Buyer Agent', ahaDesignation: 'AHA' }, { _id: sellId, name: 'OOS Seller Agent', ahaDesignation: 'AHA_OOS' }];
+    const referral = makeReferral({ clientType: 'Both', assignedAgent: buyId, buySideAgent: buyId, sellSideAgent: sellId, inboundEmail: { channel: 'AGIT' } });
+    referralsFixture = [referral];
+    paymentsFixture = ['buy', 'sell'].map((side) => ({
+      _id: new Types.ObjectId(), referral, status: 'closed', side, usedAssignedAgent: true, usedAfc: true,
+      expectedAmountCents: 100_000, receivedAmountCents: 0, closingDate: reportDate, updatedAt: reportDate
+    }));
+    for (const network of ['AHA', 'AHA_OOS']) {
+      const body = await (await GET(new NextRequest(`http://localhost/api/dashboard?timeframe=month&network=${network}`))).json();
+      expect(body.main.summary.dealsClosedInTimeframe).toBe(1);
+      expect(body.main.summary.dealsClosedList).toHaveLength(1);
+      expect(body.main.summary.dealsClosedList[0].agentName).toBe(network === 'AHA' ? 'AHA Buyer Agent' : 'OOS Seller Agent');
+    }
+  });
+
+  it('keeps main and agent composite close rates with their assigned-agent referral cohort', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const assignedId = new Types.ObjectId();
+    const closingId = new Types.ObjectId();
+    agentsFixture = [{ _id: assignedId, name: 'AHA Assigned', ahaDesignation: 'AHA' }, { _id: closingId, name: 'OOS Closing', ahaDesignation: 'AHA_OOS' }];
+    const referral = makeReferral({ createdAt: new Date('2026-12-02T18:00:00Z'), assignedAgent: assignedId, inboundEmail: { channel: 'AHA_OOS' } });
+    referralsFixture = [referral];
+    paymentsFixture = [{
+      _id: new Types.ObjectId(), referral, agentId: closingId, status: 'closed', side: 'buy', usedAssignedAgent: true,
+      expectedAmountCents: 100_000, receivedAmountCents: 0, closingDate: reportDate, updatedAt: reportDate
+    }];
+    const body = await (await GET(new NextRequest('http://localhost/api/dashboard?timeframe=month&network=AHA'))).json();
+    expect(body.main.summary).toMatchObject({ dealsClosedInTimeframe: 0, cohortClosedDeals: 1, totalReferrals: 1, closeRate: 100 });
+    const agent = body.agent.ahaLeaderboards.rankedAgents.find((entry: { id: string }) => entry.id === assignedId.toString());
+    expect(agent.kpis.find((entry: { key: string }) => entry.key === 'closeRate')).toMatchObject({ rawValue: 100 });
+  });
+
+  it('does not invent a closing date from payment or referral timestamps', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const referral = makeReferral({ createdAt: reportDate, sla: { lastClosedAt: reportDate } });
+    referralsFixture = [referral];
+    paymentsFixture = [{
+      _id: new Types.ObjectId(), referral, status: 'paid', side: 'buy', usedAssignedAgent: true,
+      expectedAmountCents: 100_000, receivedAmountCents: 100_000,
+      paidDate: reportDate, invoiceDate: reportDate, updatedAt: reportDate
+    }];
+    const body = await (await request()).json();
+    expect(body.main.summary).toMatchObject({ dealsClosedInTimeframe: 0, totalReferrals: 1, cohortClosedDeals: 1, closeRate: 100 });
   });
 });

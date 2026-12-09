@@ -137,21 +137,22 @@ describe('resolveDealClosingDate', () => {
     expect(
       resolveDealClosingDate({
         status: 'paid',
-        closingDate: new Date(2026, 8, 18),
-        paidDate: new Date(2026, 9, 4)
+        closingDate: '2026-09-18T14:00:00.000Z',
+        paidDate: '2026-10-04T14:00:00.000Z'
       })
-    ).toEqual(new Date(2026, 8, 18));
+    ).toEqual(new Date('2026-09-18T06:00:00.000Z'));
   });
 
-  it('falls back to the referral last closed time, then the paid or invoice date', () => {
+  it('does not substitute another deal’s close, payment, invoice or edit date for a missing close date', () => {
     expect(
       resolveDealClosingDate({
         status: 'paid',
         lastClosedAt: '2026-09-30T12:00:00.000Z',
         paidDate: new Date(2026, 9, 4),
-        invoiceDate: new Date(2026, 9, 2)
+        invoiceDate: new Date(2026, 9, 2),
+        updatedAt: new Date(2026, 9, 5)
       })
-    ).toEqual(new Date('2026-09-30T12:00:00.000Z'));
+    ).toBeNull();
 
     expect(
       resolveDealClosingDate({
@@ -159,7 +160,7 @@ describe('resolveDealClosingDate', () => {
         paidDate: new Date(2026, 9, 4),
         invoiceDate: new Date(2026, 8, 1)
       })
-    ).toEqual(new Date(2026, 9, 4));
+    ).toBeNull();
 
     expect(
       resolveDealClosingDate({
@@ -167,7 +168,18 @@ describe('resolveDealClosingDate', () => {
         invoiceDate: new Date(2026, 9, 2),
         updatedAt: new Date(2026, 9, 5)
       })
-    ).toEqual(new Date(2026, 9, 2));
+    ).toBeNull();
+  });
+
+  it('preserves the calendar month for date-only imports at UTC midnight', () => {
+    expect(resolveDealClosingDate({ closingDate: '2026-01-01T00:00:00.000Z' }))
+      .toEqual(new Date('2026-01-01T07:00:00.000Z'));
+    expect(isDealClosedInWindow(
+      { closingDate: '2026-01-01T00:00:00.000Z' },
+      new Date('2026-01-01T07:00:00.000Z'),
+      new Date('2026-02-01T06:59:59.999Z')
+    )).toBe(true);
+    expect(resolveDealClosingDate({ closingDate: 'invalid' })).toBeNull();
   });
 });
 
