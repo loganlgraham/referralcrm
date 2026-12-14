@@ -143,6 +143,19 @@ describe('mock FUB send route', () => {
     expect(approvalMock).not.toHaveBeenCalled();
   });
 
+  it.each(['AGIT', 'AHA_OOS', 'AHA'])('passes the explicit %s designation but never accepts a client-supplied FUB owner', async designation => {
+    await postHandler(request({ body: { approvalKey: 'approval-1', designation, fubUserId: 6 } }), { params: { id: 'aaaaaaaaaaaaaaaaaaaaaaaa' } });
+    expect(approvalMock).toHaveBeenCalledWith({
+      referralId: 'aaaaaaaaaaaaaaaaaaaaaaaa', actorId: 'bbbbbbbbbbbbbbbbbbbbbbbb', approvalKey: 'approval-1', designation,
+    });
+  });
+
+  it.each([null, 'OOS', 'other', 3])('rejects an invalid designation %s', async designation => {
+    const response = await postHandler(request({ body: { approvalKey: 'approval-1', designation } }), { params: { id: 'aaaaaaaaaaaaaaaaaaaaaaaa' } });
+    expect(response).toMatchObject({ status: 422 });
+    expect(approvalMock).not.toHaveBeenCalled();
+  });
+
   it('passes an explicit approval key and actor to the fixture service', async () => {
     const response = (await postHandler(
       request({ body: { approvalKey: 'approval-1' } }),

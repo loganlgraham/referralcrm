@@ -94,10 +94,22 @@ export async function getFubAgentChoices() {
 export function createLiveFubClient(fubUserId: number): MockFubClient {
   let nextNoteAt = 0;
   return {
+    updateContact: async (input) => {
+      const result = await perform<{ personId: number; assignedUserId: number; tags?: string[]; customFields: FubContactCustomFields }>('update_contact', input);
+      if (result.personId !== input.personId || result.assignedUserId !== (input.transferToUserId ?? input.expectedOwnerId)
+        || (input.route === 'AGIT' && !result.tags?.includes('AGIT'))
+        || Object.entries(input.customFields).some(([key, value]) => result.customFields?.[key as keyof FubContactCustomFields] !== value)) {
+        throw new MockFubOperationError('ambiguous', 'update_unconfirmed', 'Check the customer in FUB. The update could not be confirmed.');
+      }
+    },
     resolveCustomer: async (input) => {
       const result = await perform<{ personId: number; created: boolean; source?: string }>('resolve_customer', { ...input, fubUserId });
-      if (input.leadSource && result.created !== false && result.source !== input.leadSource) {
-        throw new MockFubOperationError('ambiguous', 'fub_source_unconfirmed', 'The customer may have been created, but Follow Up Boss did not confirm AFC as the lead source. Check the FUB contact before retrying.');
+      const expectedSource = input.earlyRoute && input.earlyRoute !== 'AHA' ? 'Referrio' : input.leadSource;
+      if (!Number.isSafeInteger(result.personId) || result.personId <= 0 || typeof result.created !== 'boolean') {
+        throw new MockFubOperationError('ambiguous', 'customer_unconfirmed', 'Check the FUB record. The customer ID could not be confirmed.');
+      }
+      if (expectedSource && result.created && result.source !== expectedSource) {
+        throw new MockFubOperationError('ambiguous', 'fub_source_unconfirmed', `The customer may have been created, but Follow Up Boss did not confirm ${expectedSource} as the lead source. Check the FUB contact before retrying.`);
       }
       return result;
     },
@@ -107,6 +119,9 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
         if (!Number.isSafeInteger(result.assignedUserId) || result.assignedUserId <= 0 || result.previousUserId !== result.assignedUserId)
           throw new MockFubOperationError('ambiguous', 'fub_assignment_unconfirmed', 'Follow Up Boss did not confirm the current agent. Check the contact before retrying.');
         return result;
+      }
+      if (input.earlyRoute && result.assignedUserId !== input.fubUserId) {
+        throw new MockFubOperationError('ambiguous', 'fub_assignment_unconfirmed', 'Check the FUB agent before continuing.');
       }
       if (input.tags?.some((tag) => !result.tags?.includes(tag))) {
         throw new MockFubOperationError('definitive', 'fub_tags_unconfirmed', 'Follow Up Boss did not confirm the referral tag. Retry the send.');

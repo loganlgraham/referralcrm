@@ -44,6 +44,32 @@ afterEach(() => {
   process.env = originalEnv;
 });
 
+it('sends an AGIT update to the saved customer and requires confirmation of owner, fields and tag', async () => {
+  const input = {
+    personId: 123, route: 'AGIT' as const, expectedOwnerId: 3, customFields: { customOOSPhone: '303-555-0123' },
+    confirmedFields: { customOOSFirst: 'Taylor' }, operationKey: 'test:update_contact',
+  };
+  const receipt = { personId: 123, assignedUserId: 3, customFields: input.customFields, tags: ['AGIT'] };
+  const client = createLiveFubClient(3);
+  global.fetch = jest.fn(async () => Response.json(receipt));
+  await client.updateContact!(input);
+  expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toMatchObject({ operation: 'update_contact', input });
+  for (const change of [{ personId: 124 }, { assignedUserId: 2 }, { customFields: {} }, { tags: ['OOS Referral'] }]) {
+    global.fetch = jest.fn(async () => Response.json({ ...receipt, ...change }));
+    await expect(client.updateContact!(input)).rejects.toMatchObject({ certainty: 'ambiguous', code: 'update_unconfirmed' });
+  }
+  global.fetch = jest.fn(async () => Response.json({ error: 'Review this customer', uncertain: false }, { status: 409 }));
+  await expect(client.updateContact!(input)).rejects.toMatchObject({ certainty: 'definitive', status: 409 });
+});
+
+it.each(['AGIT', 'AHA_OOS'] as const)('requires a verified Referrio source when creating an early %s customer', async earlyRoute => {
+  const input = { earlyRoute, referralId: 'referral', customer: { firstName: 'Test', lastName: 'Client', name: 'Test Client', email: 'fixture@example.test', phone: '' }, operationKey: 'resolve' };
+  global.fetch = jest.fn(async () => Response.json({ personId: 123, created: true, source: 'AFC' }));
+  await expect(createLiveFubClient(3).resolveCustomer(input)).rejects.toMatchObject({ code: 'fub_source_unconfirmed', certainty: 'ambiguous' });
+  global.fetch = jest.fn(async () => Response.json({ personId: 123, created: true, source: 'Referrio' }));
+  await expect(createLiveFubClient(3).resolveCustomer(input)).resolves.toMatchObject({ source: 'Referrio' });
+});
+
 it('spaces confirmed live notes apart to avoid same-second ordering ties', async () => {
   jest.spyOn(Date, 'now').mockReturnValue(10_000);
   global.fetch = jest.fn(async () => Response.json({ created: true }));
@@ -86,6 +112,17 @@ it('requires confirmation of the lender as well as both OOS tags', async () => {
   await expect(createLiveFubClient(72).assignAgent(input)).rejects.toMatchObject({ code: 'fub_lender_unconfirmed' });
   global.fetch = jest.fn(async () => Response.json({ assignedUserId: 72, assignedLenderId: 6, tags: input.tags }));
   await expect(createLiveFubClient(72).assignAgent(input)).resolves.toMatchObject({ assignedLenderId: 6 });
+});
+
+it('requires the AGIT tag on the customer even when the other OOS tags and lender are confirmed', async () => {
+  const input = { personId: 123, fubUserId: 72, assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead', 'AGIT'], operationKey: 'assign' };
+  const receipt = { assignedUserId: 72, assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'] };
+  global.fetch = jest.fn(async () => Response.json(receipt));
+  await expect(createLiveFubClient(72).assignAgent(input)).rejects.toMatchObject({
+    code: 'fub_tags_unconfirmed', certainty: 'definitive',
+  });
+  receipt.tags.push('AGIT');
+  await expect(createLiveFubClient(72).assignAgent(input)).resolves.toMatchObject({ tags: input.tags });
 });
 
 it('sends the MC acronym with intake fields and requires its confirmation', async () => {

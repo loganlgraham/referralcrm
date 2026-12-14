@@ -1718,7 +1718,12 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
               referralId={referralId}
               borrowerName={referral.borrower.name}
               viewerRole={viewerRole}
-              refreshKey={[fubRevision, fubAgent?._id ?? fubAgent?.id, fubReferralRoute(referral), effectiveHeaderStatus, referral.buyStatus, referral.sellStatus].join(':')}
+              refreshKey={JSON.stringify([
+                fubRevision, effectiveHeaderStatus, referral.buyStatus, referral.sellStatus,
+                fubAgent?._id ?? fubAgent?.id, fubReferralRoute(referral), fubAgent?.name, fubAgent?.email, fubAgent?.phone,
+                mcContact?.id, mcContact?.name, mcContact?.email, mcContact?.phone, referral.source,
+                referral.borrower.email, referral.borrower.phone,
+              ])}
             />
           )}
           <ReferralNotes

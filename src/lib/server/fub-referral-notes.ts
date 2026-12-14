@@ -1,7 +1,7 @@
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import { isNoteVisibleTo, type ReferralNoteLike } from '@/lib/referral-activity';
 
-const EMPTY_NOTES = 'No shared notes were available when this referral was sent.';
+export const EMPTY_NOTES = 'No shared notes were available when this referral was sent.';
 const dateFormatter = new Intl.DateTimeFormat('en-US', {
   dateStyle: 'medium',
   timeZone: 'America/Denver',

@@ -23,6 +23,7 @@ export function PromptToastCard({
   width = 'compact',
   submitLabel,
   cancelLabel = 'Cancel',
+  submitDisabled = false,
   submitting = false,
   onCancel,
   onSubmit,
@@ -34,6 +35,7 @@ export function PromptToastCard({
   width?: PromptToastWidth;
   submitLabel: string;
   cancelLabel?: string;
+  submitDisabled?: boolean;
   submitting?: boolean;
   onCancel: () => void;
   onSubmit: () => void;
@@ -48,7 +50,7 @@ export function PromptToastCard({
       )}
       onSubmit={(event) => {
         event.preventDefault();
-        onSubmit();
+        if (!submitDisabled && !submitting) onSubmit();
       }}
     >
       <h2 className="text-base font-semibold tracking-[-0.01em] text-foreground">{title}</h2>
@@ -60,7 +62,7 @@ export function PromptToastCard({
         <Button type="button" variant="secondary" size="sm" onClick={onCancel} disabled={submitting}>
           {cancelLabel}
         </Button>
-        <Button type="submit" size="sm" loading={submitting}>
+        <Button type="submit" size="sm" loading={submitting} disabled={submitDisabled}>
           {submitLabel}
         </Button>
       </div>

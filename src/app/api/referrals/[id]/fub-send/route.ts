@@ -92,7 +92,12 @@ export async function POST(
 
   const body = (await request.json().catch(() => null)) as {
     approvalKey?: unknown;
+    designation?: unknown;
   } | null;
+  const designation = body?.designation;
+  if (designation !== undefined && designation !== 'AHA' && designation !== 'AHA_OOS' && designation !== 'AGIT') {
+    return NextResponse.json({ error: 'Choose AHA OOS, AGIT or AHA.' }, { status: 422 });
+  }
   const approvalKey =
     typeof body?.approvalKey === 'string' ? body.approvalKey.trim() : '';
   if (!/^[a-zA-Z0-9:_-]{8,120}$/u.test(approvalKey)) {
@@ -107,6 +112,7 @@ export async function POST(
     referralId: params.id,
     actorId: admin.actorId,
     approvalKey,
+    ...(designation ? { designation } : {}),
   });
   if (!result.ok) {
     return NextResponse.json(

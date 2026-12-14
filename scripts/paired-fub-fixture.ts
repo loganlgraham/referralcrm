@@ -13,6 +13,8 @@ import { encode } from 'next-auth/jwt';
 
 import { connectMongo } from '../src/lib/mongoose';
 import { VERIFIED_FUB_ACCOUNT_ID, VERIFIED_FUB_DOMAIN } from '../src/lib/intelligence/access-control';
+import type { FubReferralRoute } from '../src/lib/referral-routing';
+import { confirmedHandoff } from '../src/lib/server/fub-confirmed-handoffs';
 import { Agent } from '../src/models/agent';
 import { IntelligenceAccess, IntelligenceAgentLink, IntelligenceLink } from '../src/models/intelligence-link';
 import { LenderMC } from '../src/models/lender';
@@ -93,7 +95,25 @@ function communicationCard(page: Page) {
   return page.getByRole('region', { name: 'Customer communication' });
 }
 
-async function pushFromCard(page: Page, referralId: string) {
+const earlyOptions = {
+  AHA_OOS: 'AHA OOS Kristen Truong',
+  AGIT: 'AGIT Kristen Truong',
+  AHA: 'AHA Logan Graham, broker',
+} satisfies Record<FubReferralRoute, string>;
+
+async function earlyPushDialog(page: Page) {
+  const dialog = page.getByRole('dialog', { name: 'Which type of agent will handle this referral?' });
+  const options = dialog.getByRole('radio');
+  await expect(options).toHaveCount(3);
+  for (const [index, name] of Object.values(earlyOptions).entries()) {
+    await expect(options.nth(index)).toHaveAccessibleName(name);
+    await expect(options.nth(index)).not.toBeChecked();
+  }
+  await expect(dialog.getByRole('button', { name: 'Push to FUB' })).toBeDisabled();
+  return dialog;
+}
+
+async function pushFromCard(page: Page, referralId: string, choice?: FubReferralRoute) {
   await page.goto(`${baseUrl}/referrals/${referralId}`);
   const card = communicationCard(page);
   const open = card.getByRole('link', { name: 'Open in FUB' });
@@ -101,6 +121,11 @@ async function pushFromCard(page: Page, referralId: string) {
   await expect(push).toBeEnabled({ timeout: 30_000 });
   await expect(open).toHaveCount(0);
   await push.click();
+  if (choice) {
+    const dialog = await earlyPushDialog(page);
+    await dialog.getByRole('radio', { name: earlyOptions[choice] }).check();
+    await dialog.getByRole('button', { name: 'Push to FUB' }).click();
+  }
   await expect(card.getByRole('button', { name: 'Sent to FUB' })).toBeDisabled({ timeout: 30_000 });
   const person = await MockFubPerson.findOne({ fixtureRunId, referralId: new Types.ObjectId(referralId) }).orFail();
   await expect(open).toHaveAttribute('href', `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${person.personId}`);
@@ -140,6 +165,10 @@ async function createReferral(input: {
     assignedAgent: input.assignedAgentId,
     buySideAgent: input.assignedAgentId,
     lender: input.lenderId,
+    notes: [
+      { authorName: 'Fixture Admin', authorRole: 'admin', content: 'Call in the morning.' },
+      { authorName: 'Fixture Admin', authorRole: 'admin', content: 'Private test note.', hiddenFromAgent: true },
+    ],
     agentSelectionSource: input.selectionSource ?? 'manual',
     status: input.status ?? 'New Lead',
     buyStatus: input.status ?? 'New Lead',
@@ -203,11 +232,13 @@ async function seedFixture(): Promise<{
     {
       name: 'Out of State Agent',
       email: 'oos@fixture.example',
+      phone: '303-555-0117',
       ahaDesignation: 'AHA_OOS',
     },
     {
       name: 'AGIT Agent',
       email: 'agit@fixture.example',
+      phone: '303-555-0116',
       ahaDesignation: 'AGIT',
     },
   ]);
@@ -390,6 +421,159 @@ async function approvalKey(page: Page, referralId: string): Promise<string> {
   }, { id: referralId });
 }
 
+async function verifyEarlyHandoffs(page: Page, results: ScenarioResult[]) {
+  const card = communicationCard(page);
+  const update = card.getByRole('button', { name: 'Update FUB' });
+  const sent = card.getByRole('button', { name: 'Sent to FUB' });
+  const open = card.getByRole('link', { name: 'Open in FUB' });
+  const [lender, aha, oos, agit] = await Promise.all([
+    LenderMC.findOne({ email: 'consultant@fixture.example' }).orFail(),
+    Agent.findOne({ email: 'manual-agent@fixture.example' }).orFail(),
+    Agent.findOne({ email: 'oos@fixture.example' }).orFail(),
+    Agent.findOne({ email: 'agit@fixture.example' }).orFail(),
+  ]);
+  const mcFields = {
+    customMCFirst: 'Fixture',
+    customMCLast: 'Consultant',
+    customMCEmail: lender.email,
+    customMCPhone: lender.phone,
+  };
+
+  for (const [index, choice] of (['AHA_OOS', 'AGIT', 'AHA'] as const).entries()) {
+    const { id } = await createReferral({ suffix: String(1100 + index), name: `Early ${choice}` });
+    const first = await pushFromCard(page, id, choice);
+    const initial = await Referral.findById(id).orFail();
+    const tags = choice === 'AHA' ? ['AFCLead'] : ['OOS Referral', 'AFCLead'];
+    if (choice === 'AGIT') tags.push('AGIT');
+    expect(initial.assignedAgent).toBeFalsy();
+    expect(initial.buySideAgent).toBeFalsy();
+    expect(initial.ahaBucket).toBe('AHA');
+    expect(initial.inboundEmail.channel).toBe('AHA');
+    expect(initial.status).toBe('New Lead');
+    expect(first.assignedUserId).toBe(choice === 'AHA' ? 2 : 3);
+    expect(first.assignedLenderId).toBe(6);
+    expect(first.source).toBe(choice === 'AHA' ? 'AFC' : 'Referrio');
+    expect([...first.tags].sort()).toEqual([...tags].sort());
+    expect(first.automationEnrollments).toHaveLength(0);
+    expect(Object.keys(first.fields).filter(key => /^custom(MC|OOS)/u.test(key))).toHaveLength(0);
+    expect(first.notes).toHaveLength(2);
+    const notes = first.notes.map((note: { body: string }) => note.body).join('\n');
+    expect(notes).toContain('Call in the morning.');
+    expect(notes).not.toMatch(/Private test note|has not been provided/u);
+    const routeLabel = choice === 'AHA_OOS' ? 'OOS' : choice;
+    await expect(card).toContainText(routeLabel);
+    const identity = { fixtureRunId, referralId: new Types.ObjectId(id), personId: first.personId };
+    const getPerson = () => MockFubPerson.findOne(identity).orFail();
+    const getHandoff = async () => confirmedHandoff(
+      await MockFubSendAttempt.findOne(identity).lean<Parameters<typeof confirmedHandoff>[0]>().orFail(),
+    );
+    const initialHandoff = await getHandoff();
+    if (choice === 'AHA') expect(initialHandoff).toBeNull();
+    else expect(initialHandoff).toMatchObject({ personId: first.personId, agentId: 3 });
+    const addContacts = async (changes: { assignedAgent?: Types.ObjectId; lender?: Types.ObjectId }) => {
+      await Referral.updateOne({ _id: id }, { $set: {
+        ...changes,
+        ...(changes.assignedAgent ? { buySideAgent: changes.assignedAgent } : {}),
+      } });
+      await page.reload();
+      await expect(update).toBeEnabled();
+      await expect(open).toHaveAttribute('href', `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${first.personId}`);
+    };
+    const applyUpdate = async () => {
+      await update.click();
+      await expect(sent).toBeDisabled();
+      return getPerson();
+    };
+
+    if (choice === 'AHA') {
+      await addContacts({ assignedAgent: aha._id, lender: lender._id });
+      await moveToPaired(page);
+      await expect(page.getByRole('button', { name: 'Paired (current stage)' })).toBeVisible();
+      await expect(sent).toBeDisabled();
+      const paired = await getPerson();
+      expect(paired.assignedUserId).toBe(71);
+      expect(paired.automationEnrollments).toHaveLength(1);
+      expect(await statusPost(page, id)).toBe(200);
+    } else {
+      const agent = choice === 'AGIT' ? agit : oos;
+      if (choice === 'AHA_OOS') {
+        await addContacts({ lender: lender._id });
+        await expect(card).toContainText(/mortgage consultant/iu);
+        const withMC = await applyUpdate();
+        expect(withMC.fields).toMatchObject(mcFields);
+        expect(withMC.fields.customOOSFirst).toBeUndefined();
+      } else {
+        // An AGIT update must restore a removed route tag and preserve unrelated FUB tags.
+        await MockFubPerson.updateOne(identity, { $set: { tags: ['Existing', 'AFCLead', 'OOS Referral'] } });
+        tags.push('Existing');
+      }
+      await addContacts({ assignedAgent: agent._id });
+      await expect(card).toContainText(routeLabel);
+      const withAgent = await applyUpdate();
+      expect(withAgent.fields).toMatchObject({
+        customOOSFirst: choice === 'AGIT' ? 'AGIT' : 'Out',
+        customOOSLast: choice === 'AGIT' ? 'Agent' : 'of State Agent',
+        customOOSPhone: agent.phone,
+        customOOSEmail: agent.email,
+      });
+      if (choice === 'AGIT') {
+        expect([...withAgent.tags].sort()).toEqual([...tags].sort());
+        expect(withAgent.fields.customMCFirst).toBeUndefined();
+        await addContacts({ lender: lender._id });
+        await applyUpdate();
+      }
+    }
+
+    await page.reload();
+    await expect(sent).toBeDisabled();
+    await expect(open).toHaveAttribute('href', `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${first.personId}`);
+    const final = await getPerson();
+    expect(await MockFubPerson.countDocuments({ fixtureRunId, referralId: id })).toBe(1);
+    expect(final.fields).toMatchObject(mcFields);
+    expect(final.source).toBe(first.source);
+    expect(final.assignedUserId).toBe(choice === 'AHA' ? 71 : 3);
+    expect([...final.tags].sort()).toEqual([...tags].sort());
+    expect(final.automationEnrollments).toHaveLength(choice === 'AHA' ? 1 : 0);
+    if (choice === 'AHA') expect(await getHandoff()).toMatchObject({ personId: first.personId, agentId: 71 });
+    else expect(await getHandoff()).toEqual(initialHandoff);
+    expect(final.notes).toHaveLength(3);
+    expect(new Set(final.notes.map((note: { key: string }) => note.key)).size).toBe(3);
+    expect(final.notes.some((note: { body: string }) => note.body.includes(lender.email))).toBe(true);
+    const referral = await Referral.findById(id).orFail();
+    expect(referral.status).toBe(choice === 'AHA' ? 'Paired' : 'New Lead');
+    results.push({
+      id: `early-${choice.toLowerCase()}`,
+      title: `Early ${routeLabel} send and follow-up on one FUB customer`,
+      ok: true,
+      detail: `owner=${first.assignedUserId}→${final.assignedUserId} notes=${final.notes.length} playbooks=${final.automationEnrollments.length}`,
+    });
+  }
+
+  for (const issue of ['designation', 'owner'] as const) {
+    const { id } = await createReferral({ suffix: issue === 'designation' ? '1103' : '1104', name: `Review ${issue}` });
+    const first = await pushFromCard(page, id, issue === 'designation' ? 'AHA_OOS' : 'AHA');
+    const nextAgent = issue === 'designation' ? agit : aha;
+    if (issue === 'owner') await MockFubPerson.updateOne({ _id: first._id }, { $set: { assignedUserId: 44 } });
+    await Referral.updateOne({ _id: id }, { $set: { assignedAgent: nextAgent._id, buySideAgent: nextAgent._id } });
+    await page.reload();
+    await expect(update).toBeVisible();
+    if (await update.isEnabled()) await update.click();
+    await expect(card).toContainText(/review|check the existing contact details and owner/iu);
+    await expect(open).toBeVisible();
+    const current = await MockFubPerson.findById(first._id).orFail();
+    expect(current.assignedUserId).toBe(issue === 'owner' ? 44 : 3);
+    expect(current.tags).toEqual(first.tags);
+    expect(current.notes).toHaveLength(first.notes.length);
+    expect(current.automationEnrollments).toHaveLength(0);
+    results.push({
+      id: `changed-${issue}`,
+      title: `Changed ${issue} requires review before updating the FUB customer`,
+      ok: true,
+      detail: `owner=${current.assignedUserId} tags=${current.tags.join(',')}`,
+    });
+  }
+}
+
 async function runBrowserFlow(
   browser: Browser,
   adminId: Types.ObjectId,
@@ -559,25 +743,22 @@ async function runBrowserFlow(
     detail: `statusApi=${ordinaryStatus} attempts=0`,
   });
 
-  await page.goto(`${baseUrl}/referrals/${referrals.unassigned.id}`);
-  await expect(card).toContainText('Assign an agent before pushing to FUB.');
-  await expect(card.getByRole('button', { name: 'Push to FUB' })).toBeDisabled();
-  await expect(open).toHaveCount(0);
-  results.push({
-    id: 'unassigned',
-    title: 'Unassigned referral still shows the push button',
-    ok: await MockFubSendAttempt.countDocuments({ fixtureRunId, referralId: referrals.unassigned.id }) === 0,
-    detail: 'No assignment, no attempt',
-  });
-
   for (const key of ['oos', 'agit'] as const) {
     const referralId = referrals[key].id;
     const person = await pushFromCard(page, referralId);
     const expected = key === 'agit' ? ['OOS Referral', 'AFCLead', 'AGIT'] : ['OOS Referral', 'AFCLead'];
     expect([...person.tags].sort()).toEqual(expected.sort());
-    expect(person.assignedUserId).toBe(73);
+    expect(person.assignedUserId).toBe(3);
+    if (key === 'agit') {
+      expect(person.fields).toMatchObject({
+        customOOSFirst: 'AGIT',
+        customOOSLast: 'Agent',
+        customOOSEmail: 'agit@fixture.example',
+        customOOSPhone: '303-555-0116',
+      });
+    }
     expect(person.automationEnrollments).toHaveLength(0);
-    expect(person.notes).toHaveLength(3);
+    expect(person.notes).toHaveLength(2);
     expect((await Referral.findById(referralId).orFail()).status).toBe('New Lead');
     await moveToPaired(page);
     await expect(page.getByRole('button', { name: 'Paired (current stage)' })).toBeVisible();
@@ -604,6 +785,8 @@ async function runBrowserFlow(
     detail: `status=${closedReferral.status} automationCount=${closed.automationEnrollments.length}`,
   });
 
+  await verifyEarlyHandoffs(page, results);
+
   const unauthenticated = await browser.newContext();
   const unauthenticatedResponse = await unauthenticated.request.get(
     `${baseUrl}/api/referrals/${referrals.mobile.id}/fub-send`,
@@ -620,6 +803,19 @@ async function runBrowserFlow(
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const mobilePage = await mobile.newPage();
   await authenticateAdmin(mobilePage, adminId);
+  await mobilePage.goto(`${baseUrl}/referrals/${referrals.unassigned.id}`);
+  await communicationCard(mobilePage).getByRole('button', { name: 'Push to FUB' }).click();
+  const dialog = await earlyPushDialog(mobilePage);
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await dialog.screenshot({ path: '/tmp/early-fub-390.png' });
+  await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect(dialog).toHaveCount(0);
+  results.push({
+    id: 'unassigned-mobile',
+    title: 'Mobile unassigned referral prompts for an explicit choice and Cancel sends nothing',
+    ok: await MockFubSendAttempt.countDocuments({ fixtureRunId, referralId: referrals.unassigned.id }) === 0,
+    detail: 'Three choices fit at 390px and no agent was preselected',
+  });
   const mobilePerson = await pushFromCard(mobilePage, referrals.mobile.id);
   const mobileCard = communicationCard(mobilePage);
   const actionBoxes = await Promise.all([

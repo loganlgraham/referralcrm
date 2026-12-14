@@ -323,7 +323,12 @@ export function StatusChanger({
         const response = await fetch(`/api/referrals/${referralId}/fub-send`, { cache: 'no-store' });
         if (!response.ok) throw new Error('Could not check the Follow Up Boss handoff.');
         const preview = await response.json() as MockFubApprovalPreview;
-        const choice = preview.attemptStatus === 'success' ? 'paired_only' : await confirmPairedFubSend(preview);
+        // Existing FUB customers receive any newly available details through the status route.
+        if (preview.attemptStatus === 'success' || preview.updates?.length || preview.review) {
+          await submitStatus('Paired', persistedStatus);
+          return;
+        }
+        const choice = await confirmPairedFubSend(preview);
         if (choice === 'cancel' || !await submitStatus('Paired', persistedStatus)) return;
         if (choice === 'send') await submitMockFubApproval(preview.approvalKey);
       } catch (error) {

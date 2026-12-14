@@ -52,6 +52,24 @@ describe('Paired status changes', () => {
     expect(global.fetch).toHaveBeenCalledTimes(fixtureFubApproval ? 2 : 1);
     expect(screen.queryByText('Send to Follow Up Boss')).toBeNull();
   });
+
+  it('lets Paired deliver pending contact updates on the server without prompting for a new send', async () => {
+    const onFubChanged = jest.fn();
+    const calls: string[] = [];
+    global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      calls.push(`${init?.method || 'GET'} ${url}`);
+      const body = String(url).endsWith('/status')
+        ? { status: 'Paired', pairedHandoff: { sent: true, message: 'Updated FUB.' } }
+        : { attemptStatus: 'success', updates: ['AGIT agent'] };
+      return { ok: true, json: async () => body } as Response;
+    });
+    render(<StatusChanger referralId="ref-1" status="New Lead" statuses={['New Lead', 'Paired']}
+      pairedFubEnabled fixtureFubApproval showPreApproval={false} onFubChanged={onFubChanged} />);
+    fireEvent.change(screen.getByRole('combobox'), { target: { value: 'Paired' } });
+    await waitFor(() => expect(onFubChanged).toHaveBeenCalledTimes(1));
+    expect(calls).toEqual(['GET /api/referrals/ref-1/fub-send', 'POST /api/referrals/ref-1/status']);
+    expect(screen.queryByText('Confirm Paired → FUB')).toBeNull();
+  });
 });
 
 describe('Paired FUB confirmation', () => {

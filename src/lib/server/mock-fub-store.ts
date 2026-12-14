@@ -37,7 +37,7 @@ function normalizeAttempt(doc: Record<string, any>): MockFubSendAttemptRecord {
     _id: new Types.ObjectId(String(doc._id)),
     referralId: new Types.ObjectId(String(doc.referralId)),
     actorId: new Types.ObjectId(String(doc.actorId)),
-    selectedAgentId: new Types.ObjectId(String(doc.selectedAgentId)),
+    selectedAgentId: doc.selectedAgentId ? new Types.ObjectId(String(doc.selectedAgentId)) : null,
     approvedAt: new Date(doc.approvedAt),
     completedAt: doc.completedAt ? new Date(doc.completedAt) : null,
     steps: (doc.steps ?? []).map((step: Record<string, any>) => ({
@@ -79,7 +79,10 @@ export function createMongooseMockFubAttemptRepository(live = false): MockFubAtt
           approvalKey: input.approvalKey,
           actorId: new Types.ObjectId(input.actorId),
           customerName: input.customer.name,
-          selectedAgentId: new Types.ObjectId(input.selectedAgentId),
+          route: input.route,
+          earlyRoute: input.earlyRoute,
+          consultantId: input.consultantId,
+          selectedAgentId: input.selectedAgentId ? new Types.ObjectId(input.selectedAgentId) : null,
           selectedAgentName: input.selectedAgentName,
           selectionSource: input.selectionSource,
           fubUserId: input.fubUserId,
@@ -274,6 +277,16 @@ export function createMongooseMockFubPersonRepository(): MockFubPersonRepository
           filter,
           {
             $set: { assignedUserId: person.assignedUserId, assignedLenderId: person.assignedLenderId },
+            $addToSet: { operationKeys: operationKey, tags: { $each: person.tags ?? [] } },
+          },
+          { new: true },
+        ).lean<Record<string, any> | null>();
+      } else if (operationName === 'update_contact') {
+        const fields = Object.fromEntries(Object.entries(customFields ?? {}).map(([key, value]) => [`fields.${key}`, value]));
+        doc = await MockFubPerson.findOneAndUpdate(
+          filter,
+          {
+            $set: { assignedUserId: person.assignedUserId, ...fields },
             $addToSet: { operationKeys: operationKey, tags: { $each: person.tags ?? [] } },
           },
           { new: true },

@@ -1,3 +1,5 @@
+import type { FubReferralRoute } from '@/lib/referral-routing';
+import type { FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 import { Schema, model, models, Types } from 'mongoose';
 
 export const MOCK_FUB_STEP_NAMES = [
@@ -50,8 +52,12 @@ const mockFubSendAttemptSchema = new Schema(
     approvalKey: { type: String, required: true },
     actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
     customerName: { type: String, required: true },
-    selectedAgentId: { type: Schema.Types.ObjectId, ref: 'Agent', required: true },
-    selectedAgentName: { type: String, required: true },
+    route: { type: String, enum: ['AHA', 'AHA_OOS', 'AGIT'] },
+    earlyRoute: { type: String, enum: ['AHA', 'AHA_OOS', 'AGIT'] },
+    selectedAgentId: { type: Schema.Types.ObjectId, ref: 'Agent', default: null, required(this: { earlyRoute?: FubReferralRoute }): boolean { return !this.earlyRoute; } },
+    selectedAgentName: { type: String, default: '', required(this: { earlyRoute?: FubReferralRoute }): boolean { return !this.earlyRoute; } },
+    consultantId: { type: String },
+    contactUpdate: { type: Schema.Types.Mixed },
     selectionSource: { type: String, enum: ['auto', 'manual'], required: true },
     fubUserId: { type: Number, required: true },
     personId: { type: Number, default: null },
@@ -125,6 +131,21 @@ export type MockFubStepRecord = {
   result?: Record<string, unknown> | null;
 };
 
+// Checkpoints for additions to a successful send. The original receipt stays immutable.
+export type FubContactUpdateState = {
+  revision: number;
+  status: 'running' | 'success' | 'partial_failure' | 'ambiguous';
+  at: Date;
+  actorId: string;
+  fields?: FubContactCustomFields;
+  agentId?: string;
+  consultantId?: string;
+  noteSent?: boolean;
+  transfer?: { userId: number; beganAt: Date; at: Date };
+  auditPending?: boolean;
+  review?: string;
+};
+
 export type MockFubSendAttemptRecord = {
   _id: Types.ObjectId;
   fixtureRunId: string;
@@ -132,7 +153,11 @@ export type MockFubSendAttemptRecord = {
   approvalKey: string;
   actorId: Types.ObjectId;
   customerName: string;
-  selectedAgentId: Types.ObjectId;
+  route?: FubReferralRoute;
+  earlyRoute?: FubReferralRoute;
+  consultantId?: string;
+  contactUpdate?: FubContactUpdateState;
+  selectedAgentId: Types.ObjectId | null;
   selectedAgentName: string;
   selectionSource: 'auto' | 'manual';
   fubUserId: number;

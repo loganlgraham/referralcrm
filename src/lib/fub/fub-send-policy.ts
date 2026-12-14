@@ -18,6 +18,8 @@ export const AHA_OOS_FUB_TAG = 'OOS Referral';
 export const AFC_LEAD_FUB_TAG = 'AFCLead';
 // Verified in AHA account 1846967076: Logan's American Financing Lender user.
 export const AFC_FUB_LENDER_ID = 6;
+export const LOGAN_FUB_BROKER_ID = 2;
+export const KRISTEN_FUB_BROKER_ID = 3;
 
 export function fubAssignmentTags(route: FubReferralRoute): string[] {
   switch (route) {
@@ -210,7 +212,7 @@ export function buildFubIntakeSummary(input: {
     referralUrl: `https://referrio.app/referrals/${input.referralId}`,
     body: [
       `Customer: ${input.customerName}`,
-      `Assigned Agent: ${input.selectedAgentName.trim()}`,
+      input.selectedAgentName.trim() && `Assigned Agent: ${input.selectedAgentName.trim()}`,
       fieldLines,
     ]
       .filter(Boolean)

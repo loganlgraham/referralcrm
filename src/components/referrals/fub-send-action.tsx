@@ -3,18 +3,52 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Check } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { FubDesignationDialog } from './fub-designation-dialog';
+import type { FubReferralRoute } from '@/lib/referral-routing';
 import type { MockFubApprovalPreview } from '@/lib/server/mock-fub-send';
 import type { MockFubApprovalResult } from '@/lib/fub/mock-fub-orchestrator';
 
 type Action =
   | { kind: 'loading' | 'blocked' | 'check' | 'sent'; message?: string }
-  | { kind: 'push' | 'retry'; preview: MockFubApprovalPreview; message?: string };
+  | { kind: 'review'; message: string }
+  | { kind: 'push' | 'retry' | 'update'; preview: MockFubApprovalPreview; message?: string };
+
+type Outcome = { status?: MockFubApprovalResult['status']; message?: string | null };
+
+const labels: Record<Action['kind'], string> = {
+  loading: 'Push to FUB',
+  blocked: 'Push to FUB',
+  push: 'Push to FUB',
+  review: 'Update FUB',
+  update: 'Update FUB',
+  retry: 'Retry',
+  check: 'Check status',
+  sent: 'Sent to FUB',
+};
+
+const contacts = new Intl.ListFormat('en', { type: 'conjunction' });
+
+function contactSummary({ updates, waitingFor, designation }: MockFubApprovalPreview) {
+  const summary = [
+    updates?.length ? `Ready to add ${contacts.format(updates)} details.` : '',
+    waitingFor?.length ? `Waiting for ${contacts.format(waitingFor)} details.` : '',
+  ].filter(Boolean).join(' ');
+  return designation === 'AGIT' && !summary.includes('AGIT')
+    ? `AGIT referral. ${summary}`.trim()
+    : summary;
+}
 
 function actionFor(preview: MockFubApprovalPreview, failure?: string | null): Action {
   const { attemptStatus, mappingState } = preview;
+  if (preview.review) {
+    return { kind: attemptStatus || preview.updates?.length ? 'review' : 'blocked', message: preview.review };
+  }
+  if (preview.updates?.length && (attemptStatus === 'success' || attemptStatus === null)) {
+    return { kind: 'update', preview, message: contactSummary(preview) };
+  }
   switch (attemptStatus) {
     case 'success':
-      return { kind: 'sent' };
+      return { kind: 'sent', message: contactSummary(preview) };
     case 'running':
     case 'pending':
       return { kind: 'check', message: 'The FUB send is still in progress.' };
@@ -22,6 +56,7 @@ function actionFor(preview: MockFubApprovalPreview, failure?: string | null): Ac
       return { kind: 'check', message: 'FUB hasn’t confirmed the result. Review the customer in FUB before taking further action.' };
     case 'partial_failure':
     case null: {
+      if (attemptStatus === null && preview.needsDesignation) return { kind: 'push', preview };
       const name = preview.fubAssigneeName || preview.selectedAgentName;
       if (mappingState !== 'ready') {
         return {
@@ -55,11 +90,13 @@ export function FubSendAction({
 }) {
   const url = `/api/referrals/${referralId}/fub-send`;
   const [action, setAction] = useState<Action>({ kind: 'loading' });
+  const [choosing, setChoosing] = useState(false);
   const busy = useRef(false);
   const generation = useRef(0);
-  const load = useCallback(async () => {
+  const load = useCallback(async (outcome?: Outcome) => {
     const current = ++generation.current;
-    setAction({ kind: 'loading' });
+    setChoosing(false);
+    if (!outcome) setAction({ kind: 'loading' });
     try {
       const response = await fetch(url, { cache: 'no-store' });
       const body = await response.json();
@@ -72,8 +109,15 @@ export function FubSendAction({
         });
         return;
       }
-      if (!body.approvalKey) throw new Error();
-      setAction(actionFor(body));
+      if (!body.approvalKey && !body.review) throw new Error();
+      const next = actionFor(body, outcome?.message);
+      // An interrupted response must never offer another write until the result is known.
+      if (outcome && outcome.status !== 'success' && outcome.status !== 'partial_failure' &&
+          (next.kind === 'push' || next.kind === 'update' || next.kind === 'retry')) {
+        setAction({ kind: 'check', message: outcome.message || 'Couldn’t confirm the FUB send. Check its status before trying again.' });
+      } else {
+        setAction(next);
+      }
     } catch {
       if (current === generation.current) setAction({ kind: 'check', message: 'Couldn’t check the FUB send.' });
     }
@@ -83,45 +127,43 @@ export function FubSendAction({
     void load();
   }, [load, refreshKey]);
 
-  async function handleClick() {
+  async function handleClick(designation?: FubReferralRoute) {
     if (disabled || busy.current) return;
     if (action.kind === 'check') {
       await Promise.all([load(), onRefresh()]);
       return;
     }
-    if (action.kind !== 'push' && action.kind !== 'retry') return;
+    if (action.kind !== 'push' && action.kind !== 'retry' && action.kind !== 'update') return;
+    const requiresChoice = action.kind === 'push' && action.preview.needsDesignation;
+    if (requiresChoice && !designation) {
+      setChoosing(true);
+      return;
+    }
+    setChoosing(false);
     busy.current = true;
     onSendingChange(true);
-    const current = ++generation.current;
+    const outcome: Outcome = {};
     try {
       const response = await fetch(url, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ approvalKey: action.preview.approvalKey }),
+        body: JSON.stringify({ approvalKey: action.preview.approvalKey, ...(requiresChoice ? { designation } : {}) }),
       });
       const body: MockFubApprovalResult & { error?: string } = await response.json();
-      if (current !== generation.current) return;
-      if (!response.ok || !body.status) {
-        setAction({ kind: 'check', message: body.error || 'Couldn’t confirm the FUB send.' });
-        return;
-      }
-      const failure = body.steps?.find(step => step.status === 'failed')?.errorMessage;
-      setAction(actionFor({ ...action.preview, attemptStatus: body.status }, failure));
+      if (response.ok) outcome.status = body.status;
+      outcome.message = body.error || body.steps?.find(step => step.status === 'failed')?.errorMessage;
     } catch {
-      if (current === generation.current) {
-        setAction({ kind: 'check', message: 'Couldn’t confirm the FUB send. Check its status before trying again.' });
-      }
+      outcome.message = 'Couldn’t confirm the FUB send. Check its status before trying again.';
     } finally {
-      // The customer can be saved even when a later step fails.
-      await onRefresh();
-      if (current !== generation.current) await load();
+      // A saved contact can outlive a failed step. Read both the link and the latest contact details.
+      await Promise.all([load(outcome), onRefresh()]);
       busy.current = false;
       onSendingChange(false);
     }
   }
 
   const sent = action.kind === 'sent';
-  const label = sending ? 'Sending…' : sent ? 'Sent to FUB' : action.kind === 'retry' ? 'Retry' : action.kind === 'check' ? 'Check status' : 'Push to FUB';
+  const label = sending ? 'Sending…' : labels[action.kind];
   const message = sent && !linked ? 'Review the customer’s FUB ID to restore the link.' : action.message;
   return (
     <>
@@ -131,13 +173,17 @@ export function FubSendAction({
         variant={sent || action.kind === 'check' ? 'secondary' : 'primary'}
         leadingIcon={sent ? <Check aria-hidden className="h-4 w-4" /> : undefined}
         loading={sending}
-        disabled={disabled || sent || action.kind === 'blocked' || action.kind === 'loading'}
+        disabled={disabled || sent || action.kind === 'blocked' || action.kind === 'review' || action.kind === 'loading'}
+        aria-haspopup={action.kind === 'push' && action.preview.needsDesignation ? 'dialog' : undefined}
         onClick={() => void handleClick()}
       >
         {label}
       </Button>
       {!sending && message && (
         <p className="col-span-full text-sm text-foreground-muted" role="status">{message}</p>
+      )}
+      {choosing && !disabled && (
+        <FubDesignationDialog onCancel={() => setChoosing(false)} onConfirm={value => void handleClick(value)} />
       )}
     </>
   );

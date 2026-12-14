@@ -1,3 +1,4 @@
+import type { FubReferralRoute } from '@/lib/referral-routing';
 import {
   nextRunnableMockFubStep,
   summarizeMockFubSteps,
@@ -23,7 +24,10 @@ export type MockFubApprovalInput = {
     email: string;
     phone: string;
   };
-  selectedAgentId: string;
+  route?: FubReferralRoute;
+  earlyRoute?: FubReferralRoute;
+  consultantId?: string;
+  selectedAgentId: string | null;
   selectedAgentName: string;
   selectionSource: 'auto' | 'manual';
   fubUserId: number;
@@ -41,8 +45,20 @@ export type MockFubApprovalInput = {
   startAuditPlaybook?: boolean;
 };
 
+export type FubContactUpdate = {
+  personId: number;
+  expectedOwnerId: number;
+  route: FubReferralRoute;
+  customFields: FubContactCustomFields;
+  confirmedFields?: FubContactCustomFields;
+  transferToUserId?: number;
+  operationKey: string;
+};
+
 export type MockFubClient = {
+  updateContact?(input: FubContactUpdate): Promise<void>;
   resolveCustomer(input: {
+    earlyRoute?: FubReferralRoute;
     referralId: string;
     customer: MockFubApprovalInput['customer'];
     leadSource?: 'AFC';
@@ -50,6 +66,7 @@ export type MockFubClient = {
     operationKey: string;
   }): Promise<{ personId: number; created: boolean; source?: string }>;
   assignAgent(input: {
+    earlyRoute?: FubReferralRoute;
     personId: number;
     fubUserId: number;
     tags?: string[];
@@ -58,6 +75,8 @@ export type MockFubClient = {
     operationKey: string;
   }): Promise<{ previousUserId: number | null; assignedUserId: number; tags?: string[]; assignedLenderId?: number | null; assignmentPreserved?: boolean }>;
   populateFields(input: {
+    earlyRoute?: FubReferralRoute;
+    expectedOwnerId?: number;
     personId: number;
     fields: Record<string, string>;
     customFields?: FubContactCustomFields;
@@ -144,6 +163,7 @@ async function executeStep(
         return { personId: input.existingPersonId, created: false, preservedLink: true };
       }
       const result = await client.resolveCustomer({
+        ...(input.earlyRoute ? { earlyRoute: input.earlyRoute } : {}),
         referralId: input.referralId,
         customer: input.customer,
         ...(input.leadSource ? { leadSource: input.leadSource } : {}),
@@ -155,6 +175,7 @@ async function executeStep(
     }
     case 'assign_agent':
       return client.assignAgent({
+        ...(input.earlyRoute ? { earlyRoute: input.earlyRoute } : {}),
         personId: requirePersonId(attempt),
         fubUserId: input.fubUserId,
         ...(input.tags?.length ? { tags: input.tags } : {}),
@@ -166,6 +187,10 @@ async function executeStep(
     case 'populate_fields':
       if (reengagement && !Object.keys(input.customFields ?? {}).length) return { skipped: true, reason: 'reengagement' };
       return client.populateFields({
+        ...(input.earlyRoute ? {
+          earlyRoute: input.earlyRoute,
+          expectedOwnerId: Number(attempt.steps.find(candidate => candidate.name === 'assign_agent')?.result?.assignedUserId),
+        } : {}),
         personId: requirePersonId(attempt),
         fields: reengagement ? {} : input.intakeFields,
         ...(input.customFields ? { customFields: input.customFields } : {}),
@@ -173,7 +198,7 @@ async function executeStep(
       });
     case 'add_note': {
       if (reengagement) {
-        if (!input.reengagementNote) throw new MockFubOperationError('definitive', 'mc_missing', 'Add the client first name and mortgage consultant details before sending the reengagement note.');
+        if (!input.reengagementNote) return { skipped: true, reason: 'awaiting_mc' };
         return client.addNote({ personId: requirePersonId(attempt), note: input.reengagementNote, operationKey: step.operationKey });
       }
       // FUB displays the newest note first: send intake, consultant, then summary.
@@ -241,7 +266,8 @@ export async function runMockFubApproval(
   let attempt = await dependencies.repository.getOrCreate(input);
   if (
     attempt.approvalKey !== input.approvalKey ||
-    String(attempt.selectedAgentId) !== input.selectedAgentId ||
+    (attempt.selectedAgentId?.toString() ?? null) !== input.selectedAgentId ||
+    attempt.earlyRoute !== input.earlyRoute ||
     attempt.fubUserId !== input.fubUserId
   ) {
     throw new MockFubApprovalContextMismatchError();

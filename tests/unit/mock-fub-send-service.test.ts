@@ -45,7 +45,7 @@ jest.mock('@/models/intelligence-link', () => ({
 
 jest.mock('@/models/mock-fub', () => ({
   MockFubSendAttempt: { findOne: jest.fn() },
-  FubSendAttempt: { findOne: jest.fn() },
+  FubSendAttempt: { findOne: jest.fn(), updateOne: jest.fn() },
 }));
 
 const liveClient = { populateFields: jest.fn(), addNote: jest.fn() };
@@ -161,10 +161,73 @@ describe('mock FUB approval preview service', () => {
     await expect(approveMockFubSend({ ...actor, approvalKey })).resolves.toMatchObject({ ok: true });
     expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
       startAuditPlaybook: designation === 'AHA' && ['New Lead', 'Paired', 'In Communication', 'Active Lead'].includes(status),
-      fubUserId: designation === 'AHA' ? 71 : 73,
+      fubUserId: designation === 'AHA' ? 71 : 3,
       selectedAgentId: agentId,
     }), expect.anything());
     expect(referral).toMatchObject({ status, buyStatus: status });
+  });
+
+  it.each(['AHA_OOS', 'AGIT', 'AHA'] as const)('requires one explicit choice and saves %s separately for retries', async designation => {
+    const referral = {
+      inboundEmail: { channel: 'AHA' }, borrower: { name: 'Taylor Client', email: 'taylor@example.test' },
+      status: 'New Lead', assignedAgent: null,
+    };
+    referralFind.mockReturnValue(referralChain(referral));
+    const approvalKey = await previewKey();
+    expect(await readMockFubApprovalPreview(actor)).toMatchObject({ preview: { needsDesignation: true } });
+    await expect(approveMockFubSend({ ...actor, approvalKey })).resolves.toMatchObject({ ok: false });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'partial_failure', personId: null, steps: [] });
+    await approveMockFubSend({ ...actor, approvalKey, designation });
+    const [handoff] = (runMockFubApproval as jest.Mock).mock.calls[0];
+    expect(handoff).toMatchObject({
+      earlyRoute: designation, route: designation, selectedAgentId: null, fubUserId: designation === 'AHA' ? 2 : 3,
+      assignedLenderId: 6, startAuditPlaybook: false, mortgageConsultantNote: null, customFields: {},
+      tags: designation === 'AHA' ? ['AFCLead'] : designation === 'AGIT' ? ['OOS Referral', 'AFCLead', 'AGIT'] : ['OOS Referral', 'AFCLead'],
+    });
+    expect(handoff.approvalKey).not.toBe(approvalKey);
+    expect(handoff.note.body).not.toMatch(/assigned agent|selected agent/i);
+    expect(handoff.referralNotesSummary).toBeUndefined();
+    expect(referral.assignedAgent).toBeNull();
+    attemptFind.mockReturnValue(leanChain({ ...handoff, status: 'partial_failure', personId: 42 }));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    expect(await readMockFubApprovalPreview(actor)).toMatchObject({
+      preview: { designation, attemptStatus: 'partial_failure', approvalKey: handoff.approvalKey },
+    });
+    await expect(approveMockFubSend({ ...actor, approvalKey, designation: 'AGIT' })).resolves.toMatchObject({ ok: false });
+    await expect(approveMockFubSend({ ...actor, approvalKey: handoff.approvalKey })).resolves.toMatchObject({ ok: true });
+    expect(runMockFubApproval).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks an early choice if the customer or assignment changed while the dialog was open', async () => {
+    const referral = { borrower: { phone: '303-555-0123' }, status: 'New Lead' };
+    referralFind.mockReturnValue(referralChain(referral));
+    const approvalKey = await previewKey();
+    referral.borrower.phone = '303-555-0124';
+    await expect(approveMockFubSend({ ...actor, approvalKey, designation: 'AGIT' })).resolves.toMatchObject({ ok: false });
+    referral.borrower.phone = '303-555-0123';
+    referralFind.mockReturnValue(referralChain({ ...referral, assignedAgent: { _id: agentId, ahaDesignation: 'AHA' } }));
+    await expect(approveMockFubSend({ ...actor, approvalKey, designation: 'AGIT' })).resolves.toMatchObject({ ok: false });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
+  it('requires an email or phone before creating an early FUB record', async () => {
+    referralFind.mockReturnValue(referralChain({ borrower: { name: 'Taylor Client' } }));
+    await expect(approveMockFubSend({ ...actor, approvalKey: await previewKey(), designation: 'AGIT' })).resolves.toMatchObject({ ok: false });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
+  it('sends only the available MC fields and defers an incomplete note without asking about an assigned agent', async () => {
+    referralFind.mockReturnValue(referralChain({
+      status: 'Paired', borrower: { email: 'taylor@example.test' }, lender: { name: 'Morgan Example' },
+      assignedAgent: { _id: agentId, name: 'Taylor Agent', ahaDesignation: 'AGIT' },
+    }));
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [] });
+    await approveMockFubSend({ ...actor, approvalKey: await previewKey() });
+    expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
+      selectedAgentId: agentId, mortgageConsultantNote: null,
+      customFields: { customMCFirst: 'Morgan', customMCLast: 'Example', customOOSFirst: 'Taylor', customOOSLast: 'Agent' },
+    }), expect.anything());
   });
 
   it('keeps the automatic Paired precondition and uses the buy-side stage for a dual-sided referral', async () => {
@@ -198,7 +261,7 @@ describe('mock FUB approval preview service', () => {
     const agent = { _id: agentId, name: 'Agent', ahaDesignation: 'AHA_OOS' };
     referralFind.mockReturnValue(referralChain({ status: 'Active Lead', assignedAgent: agent }));
     const approvalKey = await previewKey();
-    attemptFind.mockReturnValue(leanChain({ status: 'partial_failure', selectedAgentId: agentId, fubUserId: 73, personId: 42, approvalKey }));
+    attemptFind.mockReturnValue(leanChain({ status: 'partial_failure', selectedAgentId: agentId, fubUserId: 3, personId: 42, approvalKey }));
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     expect(await previewKey()).toBe(approvalKey);
     agent.ahaDesignation = 'AGIT';
@@ -224,6 +287,29 @@ describe('mock FUB approval preview service', () => {
     expect(runMockFubApproval).not.toHaveBeenCalled();
   });
 
+  it('applies newly available MC details on Paired with no agent only after a successful early send', async () => {
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', userId: actor.actorId, access: { ok: true } });
+    referralFind.mockReturnValue(referralChain({ status: 'Paired', borrower: { email: 'customer@example.test' }, lender: { name: 'Chris Leo' } }));
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    expect(await sendOnPair(actor.referralId, session, '')).toBeNull();
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain({
+      status: 'success', personId: 42, approvalKey: 'early-send', earlyRoute: 'AGIT', fubUserId: 3,
+      steps: [{ name: 'assign_agent', status: 'succeeded', result: { assignedUserId: 3 } }],
+    }));
+    const updateContact = jest.fn();
+    (createLiveFubClient as jest.Mock).mockReturnValue({ ...liveClient, updateContact });
+    (FubSendAttempt.updateOne as jest.Mock).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
+    await expect(sendOnPair(actor.referralId, session, '')).resolves.toMatchObject({ sent: true });
+    expect(updateContact).toHaveBeenCalledWith(expect.objectContaining({
+      route: 'AGIT', personId: 42, expectedOwnerId: 3, customFields: expect.objectContaining({ customMCLast: 'Leo' }),
+    }));
+    expect(liveClient.addNote).toHaveBeenCalledTimes(1);
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+    expect(ensureFubAuditPlaybook).not.toHaveBeenCalled();
+  });
+
   it('retains a completed send after unassignment without reviving an old customer link', async () => {
     referralFind.mockReturnValue(referralChain({ status: 'Closed', assignedAgent: null }));
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: null }));
@@ -245,7 +331,6 @@ describe('mock FUB approval preview service', () => {
   });
 
   it.each([
-    { assignedAgent: null, code: 'agent_missing' },
     { assignedAgent: { _id: agentId }, code: 'designation_missing' },
   ])('reports $code even with an AHA mailbox', async ({ assignedAgent, code }) => {
     referralFind.mockReturnValue(referralChain({ inboundEmail: { channel: 'AHA' }, assignedAgent }));
@@ -314,8 +399,9 @@ describe('mock FUB approval preview service', () => {
     { channel: 'AHA', designation: 'AHA_OOS', clientType: 'Buyer', includesOos: true },
     { channel: 'AHA_OOS', designation: 'AHA', clientType: 'Buyer', includesOos: false },
     { channel: 'AHA', designation: 'AHA_OOS', clientType: 'Seller', includesOos: true },
-    { channel: 'AHA_OOS', designation: 'AGIT', clientType: 'Buyer', includesOos: false },
-  ])('maps current contacts for $channel / $clientType using the referral route', async ({ channel, designation, clientType, includesOos }) => {
+    { channel: 'AHA_OOS', designation: 'AGIT', clientType: 'Buyer', includesOos: true },
+    { channel: 'AHA', designation: 'AGIT', clientType: 'Seller', includesOos: true },
+  ])('maps $designation contacts for $channel / $clientType using the referral route', async ({ channel, designation, clientType, includesOos }) => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const referralId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
     const agentId = 'cccccccccccccccccccccccc';
@@ -386,7 +472,7 @@ describe('mock FUB approval preview service', () => {
     expect(handoff.referralNotesSummary.body).toContain('Note author: Kristen Truong\n• Client needs help with a FSBO contract.');
     expect(handoff.referralNotesSummary.body).toContain('Follow up Friday');
     expect(handoff.referralNotesSummary.body).not.toMatch(/Private details|Legacy private/);
-    expect(handoff.mortgageConsultantNote.body).toBe('Mortgage consultant contact information has not been provided.');
+    expect(handoff.mortgageConsultantNote).toBeNull();
     expect(summarizeFubReferralNotes).not.toHaveBeenCalled();
     await dependencies.client.addNote({ personId: 42, note: handoff.referralNotesSummary, operationKey: 'summary' });
     expect(summarizeFubReferralNotes).toHaveBeenCalledWith(handoff.referralNotesSummary, clientName);

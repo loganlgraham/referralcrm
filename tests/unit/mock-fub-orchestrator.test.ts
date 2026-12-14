@@ -53,6 +53,7 @@ function createRepository(): MockFubAttemptRepository & {
         approvalKey: input.approvalKey,
         actorId: input.actorId as never,
         customerName: input.customer.name,
+        earlyRoute: input.earlyRoute,
         selectedAgentId: input.selectedAgentId as never,
         selectedAgentName: input.selectedAgentName,
         selectionSource: input.selectionSource,
@@ -116,6 +117,23 @@ function successfulClient(
 }
 
 describe('mock FUB approval orchestrator', () => {
+  it('preserves an existing AHA owner and defers reengagement until the MC is known', async () => {
+    const repository = createRepository();
+    const client = successfulClient({
+      assignAgent: jest.fn(async () => ({ previousUserId: 99, assignedUserId: 99, assignmentPreserved: true })),
+    });
+    const result = await runMockFubApproval({
+      ...approval, earlyRoute: 'AHA', fubUserId: 2, selectedAgentId: null, selectedAgentName: '',
+      existingPersonId: 501, allowReengagement: true, customFields: { customMCFirst: 'Morgan' },
+    }, { repository, client });
+    expect(result.status).toBe('success');
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ earlyRoute: 'AHA', preserveExistingAssignment: true }));
+    expect(client.populateFields).toHaveBeenCalledWith(expect.objectContaining({ earlyRoute: 'AHA', expectedOwnerId: 99, fields: {} }));
+    expect(client.addNote).not.toHaveBeenCalled();
+    expect(client.startAuditPlaybook).not.toHaveBeenCalled();
+    expect(result.steps.find(step => step.name === 'add_note')).toMatchObject({ status: 'skipped', result: { reason: 'awaiting_mc' } });
+  });
+
   it.each([null, 501])('sends only the reengagement note for an existing assigned contact (link %s)', async (existingPersonId) => {
     const repository = createRepository();
     const note = { key: 'reengagement', label: 'Reengaged with AFC', body: 'Personalized MC contact details' };

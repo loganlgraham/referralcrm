@@ -953,7 +953,8 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
 
   const pairedHandoff =
     shouldPersistReferralStatus && previousSideStatus !== 'Paired' && nextStatus === 'Paired' && sideStatus === 'Paired' &&
-    (referral.clientType !== 'Both' || requestSide === 'buy') && fubReferralRoute(referral) !== null
+    (referral.clientType !== 'Both' || requestSide === 'buy') &&
+    (fubReferralRoute(referral) !== null || !routingAgent(referral))
       ? await sendOnPair(String(referral._id), session, referralAgentSlotId(routingAgent(referral)) ?? '')
       : null;
 

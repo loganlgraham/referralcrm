@@ -49,6 +49,7 @@ export function buildFubContactCustomFields(input: {
 }): FubContactCustomFields {
   return {
     ...contactFields('MC', input.mortgageConsultant),
-    ...(input.route === 'AHA_OOS' ? contactFields('OOS', input.outOfStateAgent) : {}),
+    // Kristen owns both routes in FUB. The OOS fields identify the Referrio agent.
+    ...(input.route === 'AHA_OOS' || input.route === 'AGIT' ? contactFields('OOS', input.outOfStateAgent) : {}),
   };
 }

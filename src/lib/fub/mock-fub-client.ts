@@ -1,4 +1,4 @@
-import type { MockFubClient } from '@/lib/fub/mock-fub-orchestrator';
+import { MockFubOperationError, type MockFubClient } from '@/lib/fub/mock-fub-orchestrator';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import { FUB_NEW_LEAD_AUDIT_PLAYBOOK, type FubEnrollment } from '@/lib/fub/automations';
 import { isFubContactCustomField, type FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
@@ -36,6 +36,7 @@ export type MockFubPersonRepository = {
 };
 
 export type MockFubOperationName =
+  | 'update_contact'
   | 'resolve_customer'
   | 'assign_agent'
   | 'populate_fields'
@@ -80,6 +81,22 @@ export function createMockFubClient(input: {
   const now = input.now ?? (() => new Date());
 
   return {
+    async updateContact(operation) {
+      const person = await requiredPerson(input.repository, input.fixtureRunId, operation.personId);
+      if (hasOperation(person, operation.operationKey)) return;
+      if (person.assignedUserId !== operation.expectedOwnerId ||
+          Object.entries({ ...operation.confirmedFields, ...operation.customFields }).some(([key, value]) => person.fields[key]?.trim() && person.fields[key] !== value)) {
+        throw new MockFubOperationError('definitive', 'conflict', 'Check the existing contact details and owner in FUB before continuing.', 409);
+      }
+      await notify(input.behavior, 'update_contact', 'before', operation.operationKey);
+      if (operation.transferToUserId) person.assignedUserId = operation.transferToUserId;
+      if (operation.route === 'AGIT') person.tags = Array.from(new Set([...(person.tags ?? []), 'AGIT']));
+      Object.assign(person.fields, operation.customFields);
+      person.operationKeys.push(operation.operationKey);
+      await input.repository.save(person, operation.customFields);
+      await notify(input.behavior, 'update_contact', 'after', operation.operationKey);
+    },
+
     async resolveCustomer(operation) {
       const existing = await input.repository.findByReferral(
         input.fixtureRunId,
@@ -133,6 +150,9 @@ export function createMockFubClient(input: {
       if (operation.preserveExistingAssignment && person.assignedUserId && person.assignedUserId > 0) {
         return { previousUserId: person.assignedUserId, assignedUserId: person.assignedUserId, assignmentPreserved: true };
       }
+      if (operation.earlyRoute && person.assignedUserId && person.assignedUserId !== operation.fubUserId) {
+        throw new MockFubOperationError('definitive', 'owner_changed', 'Review the existing FUB owner.', 409);
+      }
       if (hasOperation(person, operation.operationKey)) {
         return {
           previousUserId: person.assignedUserId,
@@ -160,6 +180,10 @@ export function createMockFubClient(input: {
       );
       const customEntries = Object.entries(operation.customFields ?? {})
         .filter(([key, value]) => isFubContactCustomField(key) && value.trim());
+      if (operation.earlyRoute && (person.assignedUserId !== operation.expectedOwnerId ||
+          customEntries.some(([key, value]) => person.fields[key]?.trim() && person.fields[key] !== value))) {
+        throw new MockFubOperationError('definitive', 'conflict', 'Review the existing customer in FUB.', 409);
+      }
       const customReceipt = (saved: MockFubPersonState) => operation.customFields
         ? { customFields: Object.fromEntries(customEntries.map(([key]) => [key, saved.fields[key]])) as FubContactCustomFields }
         : {};

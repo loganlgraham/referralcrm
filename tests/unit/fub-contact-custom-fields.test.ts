@@ -20,8 +20,8 @@ it('sends only MC fields for AHA even when an agent contact is available', () =>
   });
 });
 
-it('sends all eight exact FUB keys for AHA OOS while retaining compound surnames', () => {
-  expect(buildFubContactCustomFields({ route: 'AHA_OOS', mortgageConsultant, outOfStateAgent })).toEqual({
+it.each(['AHA_OOS', 'AGIT'] as const)('sends all eight exact FUB keys for %s while retaining compound surnames', (route) => {
+  expect(buildFubContactCustomFields({ route, mortgageConsultant, outOfStateAgent })).toEqual({
     customMCFirst: 'Morgan',
     customMCLast: 'De La Cruz',
     customMCEmail: 'morgan@example.test',
@@ -33,11 +33,11 @@ it('sends all eight exact FUB keys for AHA OOS while retaining compound surnames
   });
 });
 
-it('omits unavailable values instead of sending blanks that could clear FUB data', () => {
+it.each(['AHA_OOS', 'AGIT'] as const)('omits unavailable values for %s so blanks cannot clear FUB data', (route) => {
   expect(buildFubContactCustomFields({
-    route: 'AHA_OOS',
+    route,
     mortgageConsultant: { name: 'Morgan', email: ' ', phone: null },
     outOfStateAgent: { name: ' ', email: 'agent@example.test' },
   })).toEqual({ customMCFirst: 'Morgan', customOOSEmail: 'agent@example.test' });
-  expect(buildFubContactCustomFields({ route: 'AHA_OOS', mortgageConsultant: null, outOfStateAgent: null })).toEqual({});
+  expect(buildFubContactCustomFields({ route, mortgageConsultant: null, outOfStateAgent: null })).toEqual({});
 });
