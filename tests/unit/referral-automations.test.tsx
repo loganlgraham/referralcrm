@@ -52,7 +52,7 @@ it('shows a read failure separately from an empty list and disables confirmation
   expect(screen.getByText('Confirm start')).toBeDisabled();
 });
 
-it('explains confirmed access restrictions, removes old start choices and links to the verified FUB contact', async () => {
+it('explains confirmed access restrictions without duplicating the customer card link', async () => {
   global.fetch = jest.fn()
     .mockResolvedValueOnce(json(list))
     .mockResolvedValueOnce(failed(503, 'fub_automations_restricted'))
@@ -66,16 +66,13 @@ it('explains confirmed access restrictions, removes old start choices and links 
   expect(screen.queryByText('Welcome')).toBeNull();
   expect(screen.queryByRole('button', { name: 'Confirm start' })).toBeNull();
   expect(screen.queryByRole('button', { name: 'Start FUB automation' })).toBeNull();
-  expect(screen.getByRole('link', { name: 'Open contact in Follow Up Boss' })).toHaveAttribute(
-    'href', 'https://americanhomeagents3.followupboss.com/2/people/view/123',
-  );
-  expect(screen.getByRole('link', { name: 'Open contact in Follow Up Boss' })).toHaveAttribute('rel', 'noopener noreferrer');
+  expect(screen.queryByRole('link')).toBeNull();
   expect((global.fetch as jest.Mock).mock.calls.every(([, options]) => options?.method !== 'POST')).toBe(true);
 
   fireEvent.click(screen.getByRole('button', { name: 'Refresh automations' }));
   expect(await screen.findByText('Welcome')).toBeVisible();
   expect(screen.queryByText(/hasn’t enabled automation access/)).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Open contact in Follow Up Boss' })).toBeNull();
+  expect(screen.queryByRole('link')).toBeNull();
   expect(screen.getByRole('button', { name: 'Start FUB automation' })).toBeEnabled();
   expect(screen.queryByRole('button', { name: 'Confirm start' })).toBeNull();
 });
@@ -90,14 +87,7 @@ it.each([
   renderCard();
   expect(await screen.findByText(/Couldn’t load automations/)).toBeVisible();
   expect(screen.queryByText(/hasn’t enabled automation access/)).toBeNull();
-  expect(screen.queryByRole('link', { name: 'Open contact in Follow Up Boss' })).toBeNull();
-});
-
-it('does not construct a contact link from an invalid person ID', async () => {
-  global.fetch = jest.fn(async () => failed(503, 'fub_automations_restricted'));
-  render(<ReferralAutomations personId={-1} referralId="ref-test" />);
-  expect(await screen.findByText(/hasn’t enabled automation access/)).toBeVisible();
-  expect(screen.queryByRole('link', { name: 'Open contact in Follow Up Boss' })).toBeNull();
+  expect(screen.queryByRole('link')).toBeNull();
 });
 
 it('cancels an unfinished list request when leaving the referral', () => {

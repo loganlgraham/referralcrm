@@ -3,7 +3,6 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { buttonClasses } from '@/components/ui/button';
 import type { FubEnrollment, ReferralAutomationList } from '@/lib/fub/automations';
-import { VERIFIED_FUB_DOMAIN } from '@/lib/intelligence/access-control';
 
 export function ReferralAutomations({ referralId, personId, borrowerName }: {
   referralId: string; personId: number; borrowerName?: string;
@@ -97,12 +96,6 @@ export function ReferralAutomations({ referralId, personId, borrowerName }: {
       {error === 'unavailable' && <p role="status">Couldn’t load automations for this contact.</p>}
       {error === 'restricted' && <div className="grid gap-2">
         <p role="status">Follow Up Boss hasn’t enabled automation access for this connection. Contact Follow Up Boss to enable access for the registered integration.</p>
-        {Number.isSafeInteger(personId) && personId > 0 && <a
-          className="justify-self-start underline"
-          href={`https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${personId}`}
-          target="_blank"
-          rel="noopener noreferrer"
-        >Open contact in Follow Up Boss</a>}
       </div>}
       {data && <>
         {active.length ? <Runs items={active} /> : <p>No active automations for this contact.</p>}

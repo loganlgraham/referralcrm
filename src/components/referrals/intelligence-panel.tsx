@@ -1,18 +1,29 @@
 'use client';
 
 import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowUpRight } from 'lucide-react';
+import { FubSendAction } from './fub-send-action';
 import { ReferralAutomations } from './referral-automations';
 import { buttonClasses } from '@/components/ui/button';
-import { railCardClasses, railTitleClasses } from '@/components/referrals/referral-rail';
+import { railCardClasses, railTextButtonClasses, railTitleClasses } from '@/components/referrals/referral-rail';
+import { VERIFIED_FUB_DOMAIN } from '@/lib/intelligence/access-control';
 import type { PanelActivity, PanelLink, PanelResponse } from '@/lib/intelligence/panel-response';
 
-export function IntelligencePanel({ referralId, borrowerName }: { referralId: string; borrowerName?: string }) {
+export function IntelligencePanel({ referralId, borrowerName, viewerRole, refreshKey = '' }: {
+  referralId: string;
+  borrowerName?: string;
+  viewerRole?: 'admin' | 'manager';
+  refreshKey?: string;
+}) {
   const [access, setAccess] = useState<'loading' | 'allowed' | 'denied' | 'unavailable'>('loading');
   const [link, setLink] = useState<PanelLink | null>(null);
   const [activity, setActivity] = useState<PanelActivity>({ status: 'not_requested' });
   const [draft, setDraft] = useState('');
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [sending, setSending] = useState(false);
+  const [linkRevision, setLinkRevision] = useState(0);
+  const [automationRevision, setAutomationRevision] = useState(0);
   const [notice, setNotice] = useState<string | null>(null);
   const busy = useRef(false);
   const loadGeneration = useRef(0);
@@ -46,11 +57,11 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
 
   useEffect(() => {
     void load();
-  }, [load]);
+  }, [load, refreshKey]);
 
   async function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (busy.current) return;
+    if (busy.current || sending) return;
     busy.current = true;
     setSaving(true);
     setNotice(null);
@@ -70,6 +81,7 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
         return;
       }
       setLink(body.link);
+      setLinkRevision((value) => value + 1);
       setActivity({ status: 'not_requested' });
       setEditing(false);
       setDraft('');
@@ -83,7 +95,7 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
   }
 
   async function removeLink() {
-    if (busy.current || !link) return;
+    if (busy.current || sending || !link) return;
     busy.current = true;
     setSaving(true);
     setNotice(null);
@@ -102,7 +114,9 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
         setNotice("Couldn't remove link.");
         return;
       }
+      loadGeneration.current++;
       setLink(null);
+      setLinkRevision((value) => value + 1);
       setActivity({ status: 'not_requested' });
       setEditing(false);
       setDraft('');
@@ -114,14 +128,46 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
     }
   }
 
-  const showForm = access === 'allowed' && activity.status !== 'unavailable' && activity.status !== 'not_configured' && (!link || editing);
+  const showForm = access === 'allowed' && activity.status !== 'not_configured' && (editing || (!link && activity.status !== 'unavailable'));
+  const linked = access === 'allowed' && link?.participantKey === 'borrower' && Number.isSafeInteger(link.personId) && link.personId > 0;
   return (
     <section className={`${railCardClasses} min-w-0 max-w-full`} aria-labelledby="intelligence-panel-title">
-      <h2 id="intelligence-panel-title" className={railTitleClasses}>Customer communication</h2>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-3 gap-y-1.5 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+        <h2 id="intelligence-panel-title" className={railTitleClasses}>Customer communication</h2>
+        {linked && (
+          <a
+            className={`${railTextButtonClasses} col-start-1 row-start-2 inline-flex items-center gap-1 justify-self-start whitespace-nowrap sm:col-start-2 sm:row-start-1`}
+            href={`https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${link.personId}`}
+            target="_blank"
+            rel="noopener noreferrer"
+          >
+            Open in FUB <ArrowUpRight aria-hidden className="h-4 w-4" />
+          </a>
+        )}
+        {access === 'allowed' && viewerRole === 'admin' && (
+          <FubSendAction
+            referralId={referralId}
+            refreshKey={`${refreshKey}:${linkRevision}`}
+            disabled={saving || editing || (!link && Boolean(draft.trim()))}
+            linked={linked}
+            sending={sending}
+            onSendingChange={setSending}
+            onRefresh={() => {
+              setAutomationRevision((value) => value + 1);
+              return load(true);
+            }}
+          />
+        )}
+      </div>
       <p className="mt-1 text-sm text-foreground-muted">Stored Follow Up Boss activity for the linked customer.</p>
       <ActivityBody access={access} link={link} activity={activity} onRetry={() => void load(true)} />
       {access === 'allowed' && link && !editing && activity.status !== 'not_configured' && (
-        <ReferralAutomations key={referralId + ':' + link.personId} referralId={referralId} personId={link.personId} borrowerName={borrowerName} />
+        <ReferralAutomations
+          key={`${referralId}:${link.personId}:${refreshKey}:${automationRevision}`}
+          referralId={referralId}
+          personId={link.personId}
+          borrowerName={borrowerName}
+        />
       )}
       {link && activity.status === 'not_configured' ? (
         <div className="mt-4 grid gap-2 text-sm">
@@ -136,8 +182,8 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
       {link && activity.status !== 'not_configured' ? (
         <div className="mt-4 flex flex-wrap items-center gap-2">
           <p className="mr-auto min-w-0 break-words text-sm">Linked to FUB contact {link.personId}</p>
-          <button className={buttonClasses({ variant: 'secondary', size: 'md' })} type="button" disabled={saving} onClick={() => { setDraft(String(link.personId)); setEditing(true); setNotice(null); }}>Change</button>
-          <button className={buttonClasses({ variant: 'secondary', size: 'md' })} type="button" disabled={saving} onClick={() => void removeLink()}>Remove</button>
+          <button className={buttonClasses({ variant: 'secondary', size: 'md' })} type="button" disabled={saving || sending} onClick={() => { setDraft(String(link.personId)); setEditing(true); setNotice(null); }}>Change</button>
+          <button className={buttonClasses({ variant: 'secondary', size: 'md' })} type="button" disabled={saving || sending} onClick={() => void removeLink()}>Remove</button>
         </div>
       ) : null}
       {showForm ? (
@@ -149,14 +195,19 @@ export function IntelligencePanel({ referralId, borrowerName }: { referralId: st
               inputMode="numeric"
               autoComplete="off"
               value={draft}
-              disabled={saving}
+              disabled={saving || sending}
               onChange={(event) => setDraft(event.target.value)}
               aria-describedby="intelligence-person-help"
             />
           </label>
-          <button className={buttonClasses({ variant: 'primary', size: 'md' })} type="submit" disabled={saving || !/^[1-9]\d*$/.test(draft.trim())}>
-            {saving ? 'Saving…' : 'Save link'}
-          </button>
+          <div className="flex gap-2">
+            {editing && (
+              <button className={buttonClasses({ variant: 'secondary' })} type="button" disabled={saving} onClick={() => { setDraft(''); setEditing(false); setNotice(null); }}>Cancel</button>
+            )}
+            <button className={buttonClasses()} type="submit" disabled={saving || sending || !/^[1-9]\d*$/.test(draft.trim())}>
+              {saving ? 'Saving…' : 'Save link'}
+            </button>
+          </div>
         </form>
       ) : null}
       {showForm ? <p id="intelligence-person-help" className="mt-2 text-xs text-foreground-muted">Enter the person id. A name, email, or phone number is not used.</p> : null}
@@ -182,7 +233,7 @@ function ActivityBody({
     return (
       <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
         <p>Activity couldn&apos;t load.</p>
-        <button className={buttonClasses({ variant: 'secondary', size: 'sm' })} type="button" onClick={onRetry}>Retry</button>
+        <button className={buttonClasses({ variant: 'secondary', size: 'sm' })} type="button" onClick={onRetry}>Retry activity</button>
       </div>
     );
   }
@@ -200,7 +251,7 @@ function ActivityBody({
     return (
       <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
         <p>Activity couldn&apos;t load.</p>
-        <button className={buttonClasses({ variant: 'secondary', size: 'sm' })} type="button" onClick={onRetry}>Retry</button>
+        <button className={buttonClasses({ variant: 'secondary', size: 'sm' })} type="button" onClick={onRetry}>Retry activity</button>
       </div>
     );
   }

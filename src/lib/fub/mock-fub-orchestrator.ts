@@ -72,7 +72,7 @@ export type MockFubClient = {
   startAuditPlaybook?(input: {
     personId: number;
     operationKey: string;
-  }): Promise<FubAuditPlaybookResult>;
+  }): Promise<FubAuditPlaybookResult | { skipped: true; reason: string }>;
 };
 
 export type MockFubAttemptRepository = {

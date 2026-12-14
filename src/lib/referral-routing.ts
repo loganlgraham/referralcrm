@@ -6,6 +6,7 @@ type AgentSlot<T> = {
 };
 
 export type IntakeRoute = 'AHA' | 'AHA_OOS';
+export type FubReferralRoute = IntakeRoute | 'AGIT';
 
 export type RoutingSource = AgentSlot<unknown> & {
   origin?: unknown;
@@ -33,11 +34,17 @@ export function needsInitialAgentSuggestion(referral: RoutingSource): boolean {
   return !referral.inboundEmail && referral.origin !== 'agent' && !routingAgent(referral);
 }
 
-/** Outbound brokerage referrals follow their intake mailbox or their manually assigned agent. */
+/** FUB delivery follows the agent on the relevant side, regardless of how the referral arrived. */
+export function fubReferralRoute(referral: RoutingSource): FubReferralRoute | null {
+  const agent = routingAgent(referral);
+  const designation = agent && typeof agent === 'object' && 'ahaDesignation' in agent ? agent.ahaDesignation : null;
+  return designation === 'AHA' || designation === 'AHA_OOS' || designation === 'AGIT' ? designation : null;
+}
+
+/** Agent suggestions still use the intake mailbox before a manual assignment. */
 export function referralWorkflowRoute(referral: RoutingSource): IntakeRoute | null {
   if (referral.inboundEmail) return mailboxRoute(referral);
   if (referral.origin === 'agent') return null; // An agent introducing a client to the lender is the reverse workflow.
-  const agent = routingAgent(referral);
-  const designation = agent && typeof agent === 'object' && 'ahaDesignation' in agent ? agent.ahaDesignation : null;
-  return designation === 'AHA' || designation === 'AHA_OOS' ? designation : null;
+  const designation = fubReferralRoute(referral);
+  return designation === 'AGIT' ? null : designation;
 }

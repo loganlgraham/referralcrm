@@ -1,4 +1,4 @@
-import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
+import { fubReferralRoute, routingAgent } from '@/lib/referral-routing';
 import { createLiveFubClient, getFubAgentChoices, liveFubEnabled, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
 import { createHash } from 'node:crypto';
 import { buildFubReengagementNote, buildMortgageConsultantNote, resolveMortgageConsultant } from '@/lib/server/fub-mortgage-consultants';
@@ -22,8 +22,8 @@ import {
   buildFubIntakeFields,
   buildFubIntakeSummary,
   AHA_OOS_FUB_ASSIGNEE,
-  AHA_OOS_FUB_TAG,
-  AFC_LEAD_FUB_TAG,
+  fubAssignmentTags,
+  shouldStartFubAudit,
   AFC_FUB_LENDER_ID,
   resolveOosFubMapping,
   resolveVerifiedAgentMapping,
@@ -44,6 +44,7 @@ import {
   FubSendAttempt,
   MockFubSendAttempt,
   type MockFubAttemptStatus,
+  type MockFubSendAttemptRecord,
 } from '@/models/mock-fub';
 import { Referral } from '@/models/referral';
 import { User } from '@/models/user';
@@ -68,7 +69,8 @@ type MockFubServiceError = {
     | 'fixture_unavailable'
     | 'not_admin'
     | 'not_found'
-    | 'not_aha'
+    | 'designation_missing'
+    | 'directory_unavailable'
     | 'agent_missing'
     | 'mapping_missing'
     | 'mapping_ambiguous'
@@ -103,6 +105,7 @@ type LoadedApproval = {
   fubUserId: number | null;
   mappingState: MockFubMappingState;
   existingPersonId: number | null;
+  linkRemoved: boolean;
   status: string;
   intakeFields: Record<string, string>;
   customFields: FubContactCustomFields;
@@ -140,15 +143,27 @@ function populatedName(value: unknown): string {
   return 'Selected agent';
 }
 
-async function loadApproval(
+function handoffStage(referral: { clientType?: unknown; buyStatus?: unknown; status?: unknown }): string {
+  return String(referral.clientType === 'Both' ? referral.buyStatus ?? referral.status : referral.status);
+}
+
+type HandoffContext = {
+  referralId: string;
+  referral: Record<string, any>;
+  customerLink: { fubPersonId?: number | null } | null;
+  attempt: Pick<MockFubSendAttemptRecord, '_id' | 'status' | 'approvalKey' | 'personId' |
+    'selectedAgentId' | 'selectedAgentName' | 'selectionSource' | 'fubUserId'> | null;
+};
+
+async function loadHandoffContext(
   referralId: string,
   actorId: string,
-): Promise<LoadedApproval | MockFubServiceError> {
+): Promise<HandoffContext | MockFubServiceError> {
   if (!liveFubEnabled() && !canUseMockFubFixture()) {
     return serviceError(
       503,
       'fixture_unavailable',
-      'Mock FUB sending is available only in the isolated fixture.',
+      'Sending to Follow Up Boss is unavailable here.',
     );
   }
   if (!Types.ObjectId.isValid(actorId) || !Types.ObjectId.isValid(referralId)) {
@@ -167,27 +182,43 @@ async function loadApproval(
     return serviceError(403, 'not_admin', 'Only an active admin can approve this send.');
   }
 
-  const referral = await Referral.findById(referralId)
-    .select(
-      'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes notes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
-    )
-    .populate('lender', 'name email phone')
-    .populate('assignedAgent buySideAgent sellSideAgent', 'name email phone ahaDesignation')
-    .lean<Record<string, any> | null>();
+  const live = liveFubEnabled();
+  const id = new Types.ObjectId(referralId);
+  const [referral, customerLink, attempt] = await Promise.all([
+    Referral.findById(referralId)
+      .select(
+        'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes notes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
+      )
+      .populate('lender', 'name email phone')
+      .populate('assignedAgent buySideAgent sellSideAgent', 'name email phone ahaDesignation')
+      .lean<Record<string, any> | null>(),
+    IntelligenceLink.findOne({
+      organization: 'AHA', fubAccountId: VERIFIED_FUB_ACCOUNT_ID, referralId: id, participantKey: 'borrower',
+    }).select('fubPersonId').lean<HandoffContext['customerLink']>(),
+    (live ? FubSendAttempt : MockFubSendAttempt).findOne({
+      fixtureRunId: live ? 'aha-production' : process.env.FUB_FIXTURE_RUN_ID,
+      referralId: id,
+    }).select('status approvalKey selectedAgentId selectedAgentName selectionSource fubUserId personId')
+      .lean<HandoffContext['attempt']>(),
+  ]);
   if (!referral || referral.deletedAt) {
     return serviceError(404, 'not_found', 'Referral not found.');
   }
-  const route = referralWorkflowRoute(referral);
-  if (!route) {
-    return serviceError(400, 'not_aha', 'This referral has no AHA handoff.');
-  }
-  const selectedAgent = routingAgent(referral);
-  const selectedAgentId = populatedId(selectedAgent);
-  if (!selectedAgentId) {
-    return serviceError(409, 'agent_missing', 'Select an agent before sending to FUB.');
+  return { referralId, referral, customerLink, attempt };
+}
+
+async function resolveDestination(useCoordinator: boolean, selectedAgentId: string) {
+  if (useCoordinator) {
+    if (liveFubEnabled()) {
+      const directory = await getFubAgentChoices().catch(() => null);
+      return directory ? resolveOosFubMapping(directory) : null;
+    }
+    // No live directory lookup or live ID in the isolated fixture.
+    if (!canUseMockFubFixture()) return null;
+    return resolveOosFubMapping([{ id: 73, name: AHA_OOS_FUB_ASSIGNEE }]);
   }
 
-  const links = route === 'AHA_OOS' ? [] : await IntelligenceAgentLink.find({
+  const links = await IntelligenceAgentLink.find({
     organization: 'AHA',
     fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
   })
@@ -202,9 +233,7 @@ async function loadApproval(
         }>;
       }>
     >();
-  const mapping = route === 'AHA_OOS'
-    ? resolveOosFubMapping(liveFubEnabled() ? await getFubAgentChoices() : [])
-    : resolveVerifiedAgentMapping(
+  return resolveVerifiedAgentMapping(
     links.map((link) => {
       const latestAudit = link.audit?.at(-1);
       return {
@@ -219,15 +248,28 @@ async function loadApproval(
     }),
     selectedAgentId,
   );
+}
 
-  const customerLink = await IntelligenceLink.findOne({
-    organization: 'AHA',
-    fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
-    referralId: new Types.ObjectId(referralId),
-    participantKey: 'borrower',
-  })
-    .select('fubPersonId')
-    .lean<{ fubPersonId?: number | null } | null>();
+async function prepareApproval({ referralId, referral, customerLink }: HandoffContext): Promise<LoadedApproval | MockFubServiceError> {
+  const selectedAgent = routingAgent(referral);
+  const selectedAgentId = populatedId(selectedAgent);
+  if (!selectedAgentId) {
+    return serviceError(409, 'agent_missing', 'Assign an agent before pushing to FUB.');
+  }
+  const route = fubReferralRoute(referral);
+  if (!route) {
+    return serviceError(409, 'designation_missing', 'Set the assigned agent’s designation to AHA, AHA OOS or AGIT before pushing to FUB.');
+  }
+
+  const useCoordinator = route !== 'AHA';
+  const mapping = await resolveDestination(useCoordinator, selectedAgentId);
+  if (!mapping) {
+    return serviceError(503, 'directory_unavailable', 'Could not check the Follow Up Boss agent directory. Try again.');
+  }
+  if (customerLink?.fubPersonId != null &&
+      (!Number.isSafeInteger(customerLink.fubPersonId) || customerLink.fubPersonId <= 0)) {
+    return serviceError(409, 'approval_changed', 'Check the linked FUB customer ID before sending.');
+  }
 
   const borrower = referral.borrower ?? {};
   return {
@@ -241,11 +283,10 @@ async function loadApproval(
     },
     selectedAgentId,
     selectedAgentName: populatedName(selectedAgent),
-    fubAssigneeName: route === 'AHA_OOS' ? AHA_OOS_FUB_ASSIGNEE : populatedName(selectedAgent),
-    tags: route === 'AHA_OOS' ? [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG] : [AFC_LEAD_FUB_TAG],
-    startAuditPlaybook: route === 'AHA',
-    leadSource: route === 'AHA' && selectedAgent && typeof selectedAgent === 'object'
-      && 'ahaDesignation' in selectedAgent && selectedAgent.ahaDesignation === 'AHA' ? 'AFC' : undefined,
+    fubAssigneeName: useCoordinator ? AHA_OOS_FUB_ASSIGNEE : populatedName(selectedAgent),
+    tags: fubAssignmentTags(route),
+    startAuditPlaybook: shouldStartFubAudit(route, handoffStage(referral)),
+    leadSource: route === 'AHA' ? 'AFC' : undefined,
     mortgageConsultantNote: buildMortgageConsultantNote(referralId, referral.lender, referral.source) ?? {
       key: `referrio-mortgage-consultant:${referralId}`,
       label: 'Mortgage consultant contact information',
@@ -259,7 +300,8 @@ async function loadApproval(
     mappingState: mapping.state,
     existingPersonId:
       typeof customerLink?.fubPersonId === 'number' ? customerLink.fubPersonId : null,
-    status: String(referral.clientType === 'Both' ? referral.buyStatus ?? referral.status : referral.status),
+    linkRemoved: customerLink != null && customerLink.fubPersonId == null,
+    status: handoffStage(referral),
     inboundMessageId: referral.inboundEmail?.messageId,
     customFields: buildFubContactCustomFields({
       route,
@@ -325,24 +367,41 @@ function approvalFingerprint(loaded: LoadedApproval): string {
     .digest('hex');
 }
 
+// The journal stores the original approval hash. A first send may itself have
+// linked the resolved customer. Only that change may be ignored on a retry.
+function matchesApproval(loaded: LoadedApproval, key: string, personId?: number | null): boolean {
+  if (personId && (loaded.linkRemoved || (loaded.existingPersonId && loaded.existingPersonId !== personId))) {
+    return false;
+  }
+  return key === approvalFingerprint(loaded) ||
+    (personId != null && personId === loaded.existingPersonId &&
+      key === approvalFingerprint({ ...loaded, existingPersonId: null }));
+}
+
 export async function readMockFubApprovalPreview(input: {
   referralId: string;
   actorId: string;
 }): Promise<MockFubPreviewResult> {
-  const loaded = await loadApproval(input.referralId, input.actorId);
+  const context = await loadHandoffContext(input.referralId, input.actorId);
+  if ('ok' in context) return context;
+  const { attempt, customerLink, referral } = context;
+  // A completed send is a receipt, even if the agent has since been removed
+  // or the FUB directory is down. The customer link can be corrected separately.
+  if (attempt?.status === 'success') {
+    return { ok: true, preview: {
+      attemptStatus: 'success',
+      approvalKey: attempt.approvalKey,
+      customerName: String(referral.borrower?.name ?? 'Customer'),
+      selectedAgentName: attempt.selectedAgentName,
+      selectionSource: attempt.selectionSource,
+      mappingState: 'ready',
+      existingPersonId: customerLink?.fubPersonId ?? null,
+    } };
+  }
+  const loaded = await prepareApproval(context);
   if ('ok' in loaded) return loaded;
   const preview = publicPreview(loaded);
-  const attempt = await (liveFubEnabled() ? FubSendAttempt : MockFubSendAttempt).findOne({
-    fixtureRunId: liveFubEnabled() ? 'aha-production' : process.env.FUB_FIXTURE_RUN_ID,
-    referralId: new Types.ObjectId(input.referralId),
-  })
-    .select('status approvalKey')
-    .lean<{
-      _id?: unknown;
-      status?: MockFubAttemptStatus;
-      approvalKey?: string;
-    } | null>();
-  let attemptStatus = attempt?.status ?? null;
+  let attemptStatus: MockFubAttemptStatus | null = attempt?.status ?? null;
   if (attempt?._id && attemptStatus === 'running') {
     const now = new Date();
     const reconciled =
@@ -354,6 +413,10 @@ export async function readMockFubApprovalPreview(input: {
     attemptStatus = reconciled?.status ?? attemptStatus;
   }
   preview.attemptStatus = attemptStatus;
+  if ((attemptStatus === 'partial_failure' || attemptStatus === 'pending') && attempt?.approvalKey &&
+      loaded.mappingState === 'ready' && !matchesApproval(loaded, attempt.approvalKey, attempt.personId)) {
+    return serviceError(409, 'approval_changed', 'The customer, agent or designation changed during this send. Review the FUB record before continuing.');
+  }
   if (attempt?.approvalKey) preview.approvalKey = attempt.approvalKey;
   return { ok: true, preview };
 }
@@ -406,16 +469,18 @@ export async function approveMockFubSend(input: {
   approvalKey: string;
   expectedAgentId?: string;
 }): Promise<MockFubApprovalServiceResult> {
-  const loaded = await loadApproval(input.referralId, input.actorId);
+  const context = await loadHandoffContext(input.referralId, input.actorId);
+  if ('ok' in context) return context;
+  const loaded = await prepareApproval(context);
   if ('ok' in loaded) return loaded;
   if (input.expectedAgentId !== undefined && input.expectedAgentId !== loaded.selectedAgentId) {
     return serviceError(409, 'approval_changed', 'The assigned agent changed. Review the handoff on the referral.');
   }
-  if (loaded.status !== 'Paired') {
+  if (input.expectedAgentId !== undefined && loaded.status !== 'Paired') {
     return serviceError(
       409,
       'not_paired',
-      'Move the referral to Paired before approving the FUB send.',
+      'The referral is no longer Paired. Use Push to FUB on the referral to send it manually.',
     );
   }
   if (loaded.mappingState === 'ambiguous') {
@@ -434,33 +499,15 @@ export async function approveMockFubSend(input: {
   }
   const live = liveFubEnabled();
   const fixtureRunId = live ? 'aha-production' : process.env.FUB_FIXTURE_RUN_ID as string;
-  const existingAttempt = await (live ? FubSendAttempt : MockFubSendAttempt).findOne({
-    fixtureRunId,
-    referralId: new Types.ObjectId(input.referralId),
-  })
-    .select('approvalKey selectedAgentId fubUserId personId')
-    .lean<{
-      approvalKey?: string;
-      selectedAgentId?: unknown;
-      personId?: number;
-      fubUserId?: number;
-    } | null>();
-  if (existingAttempt?.personId && loaded.existingPersonId && existingAttempt.personId !== loaded.existingPersonId) {
-    return serviceError(409, 'approval_changed', 'The linked customer changed during the handoff. Check the two records before continuing.');
-  }
-  const matchesExistingAttempt =
-    existingAttempt?.approvalKey === input.approvalKey &&
-    String(existingAttempt.selectedAgentId) === loaded.selectedAgentId &&
-    existingAttempt.fubUserId === loaded.fubUserId;
-  if (
-    existingAttempt
-      ? !matchesExistingAttempt
-      : input.approvalKey !== approvalFingerprint(loaded)
-  ) {
+  const existingAttempt = context.attempt;
+  if (!matchesApproval(loaded, input.approvalKey, existingAttempt?.personId) ||
+      (existingAttempt && (existingAttempt.approvalKey !== input.approvalKey ||
+        String(existingAttempt.selectedAgentId) !== loaded.selectedAgentId ||
+        existingAttempt.fubUserId !== loaded.fubUserId))) {
     return serviceError(
       409,
       'approval_changed',
-      'The customer or selected-agent details changed. Review them again before sending.',
+      'The customer, assigned agent or designation changed. Review the referral before sending.',
     );
   }
 
@@ -498,13 +545,23 @@ export async function approveMockFubSend(input: {
         ...(mcTag ? { tags: Array.from(new Set([...(operation.tags ?? []), mcTag])) } : {}),
       });
     },
-    startAuditPlaybook: live
-      ? (operation: { personId: number; operationKey: string }) => ensureFubAuditPlaybook({
-        personId: operation.personId,
-        referralId: loaded.referralId,
-        actorId: input.actorId,
-      })
-      : baseClient.startAuditPlaybook,
+    async startAuditPlaybook(operation: { personId: number; operationKey: string }) {
+      // Sending notes can take several seconds. Recheck the routed side before
+      // enrolling, including when resuming a previously failed automation step.
+      const current = await Referral.findById(loaded.referralId)
+        .select('clientType status buyStatus assignedAgent buySideAgent sellSideAgent deletedAt')
+        .populate('assignedAgent buySideAgent sellSideAgent', 'ahaDesignation')
+        .lean<Record<string, unknown> | null>();
+      if (!current || current.deletedAt || populatedId(routingAgent(current)) !== loaded.selectedAgentId ||
+          fubReferralRoute(current) !== 'AHA' || !shouldStartFubAudit('AHA', handoffStage(current))) {
+        return { skipped: true as const, reason: 'no_longer_eligible' };
+      }
+      if (live) return ensureFubAuditPlaybook({
+        personId: operation.personId, referralId: loaded.referralId, actorId: input.actorId,
+      });
+      if (!baseClient.startAuditPlaybook) throw new Error('Fixture automation is unavailable.');
+      return baseClient.startAuditPlaybook(operation);
+    },
     addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
       if (live && operation.note.key === loaded.referralNotesSummary.key) {
         const clientName = [loaded.intakeFields.firstName, loaded.intakeFields.lastName]
@@ -555,7 +612,7 @@ export async function approveMockFubSend(input: {
     throw error;
   }
 
-  if (!loaded.existingPersonId && result.personId) {
+  if (!loaded.existingPersonId && !loaded.linkRemoved && result.personId) {
     try {
       await IntelligenceLink.create({
         organization: 'AHA',
@@ -599,6 +656,9 @@ export async function sendOnPair(referralId: string, session: Session, expectedA
     const input = { referralId, actorId: viewer.userId };
     const preview = await readMockFubApprovalPreview(input);
     if (!preview.ok) return { sent: false, message: 'Paired saved. ' + preview.message };
+    if (preview.preview.attemptStatus === 'success') {
+      return { sent: true, message: 'Paired saved. This referral was already sent to Follow Up Boss.' };
+    }
     if (preview.preview.mappingState !== 'ready') {
       return { sent: false, message: `Paired saved. Confirm the Follow Up Boss account for ${preview.preview.fubAssigneeName ?? preview.preview.selectedAgentName}, then retry the send.` };
     }

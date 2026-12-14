@@ -1,6 +1,6 @@
 import { sendOnPair } from '@/lib/server/mock-fub-send';
 import { referralAgentSlotId } from '@/lib/referral-agent-slot';
-import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
+import { fubReferralRoute, routingAgent } from '@/lib/referral-routing';
 import { NextRequest, NextResponse } from 'next/server';
 import { differenceInDays } from 'date-fns';
 
@@ -172,6 +172,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
   let shouldPersistReferralStatus = true;
   const previousStatusRaw = referral.status;
   const previousStatus = previousStatusRaw === 'Showing Homes' ? 'Active Lead' : previousStatusRaw;
+  const previousSideStatus = (requestSide === 'sell' ? referral.sellStatus : referral.buyStatus) ?? previousStatus;
   const previousStatusUpdatedAt =
     referral.statusLastUpdated instanceof Date
       ? referral.statusLastUpdated
@@ -951,8 +952,8 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       : (referral.buyStatus as ReferralStatus | undefined);
 
   const pairedHandoff =
-    shouldPersistReferralStatus && nextStatus === 'Paired' && sideStatus === 'Paired' &&
-    (referral.clientType !== 'Both' || requestSide === 'buy') && referralWorkflowRoute(referral) !== null
+    shouldPersistReferralStatus && previousSideStatus !== 'Paired' && nextStatus === 'Paired' && sideStatus === 'Paired' &&
+    (referral.clientType !== 'Both' || requestSide === 'buy') && fubReferralRoute(referral) !== null
       ? await sendOnPair(String(referral._id), session, referralAgentSlotId(routingAgent(referral)) ?? '')
       : null;
 

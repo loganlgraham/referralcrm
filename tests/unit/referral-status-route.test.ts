@@ -587,11 +587,16 @@ describe('Referral status route table-driven deal status sync', () => {
     expect(sendOnPair).toHaveBeenCalledWith('ref-1', session, agentId);
   });
 
-  it('sends an OOS import after saving Paired even when the assigned agent is local', async () => {
+  it.each([
+    { origin: 'admin', channel: 'AHA_OOS', designation: 'AHA' },
+    { origin: 'admin', channel: 'AHA', designation: 'AHA_OOS' },
+    { origin: 'agent', channel: null, designation: 'AGIT' },
+  ])('sends a $designation assignment after saving Paired on a $channel intake from $origin', async ({ origin, channel, designation }) => {
     const doc = makeReferralDoc();
     const agentId = 'cccccccccccccccccccccccc';
     const session = { user: { id: 'admin-1', role: 'admin' } };
-    Object.assign(doc, { org: 'AHA', clientType: 'Buyer', inboundEmail: { channel: 'AHA_OOS' }, buySideAgent: { _id: agentId, ahaDesignation: 'AHA' } });
+    Object.assign(doc, { org: 'AHA', origin, clientType: 'Buyer', inboundEmail: channel ? { channel } : null,
+      buySideAgent: { _id: agentId, ahaDesignation: designation } });
     mockedGetCurrentSession.mockResolvedValueOnce(session as any);
     mockedReferralFindById.mockReturnValue(doc);
     mockPaymentFindOneChain(null);
@@ -599,6 +604,22 @@ describe('Referral status route table-driven deal status sync', () => {
     const response: any = await postHandler(makeRequest({ status: 'Paired' }), { params: { id: 'ref-1' } });
     expect(response.body).toMatchObject({ status: 'Paired', pairedHandoff: { sent: true } });
     expect(sendOnPair).toHaveBeenCalledWith('ref-1', session, agentId);
+  });
+
+  it.each([
+    { status: 'Paired', designation: 'AHA', type: 'Buyer', side: 'buy' },
+    { status: 'New Lead', designation: null, type: 'Buyer', side: 'buy' },
+    { status: 'New Lead', designation: 'AGIT', type: 'Both', side: 'sell' },
+  ])('does not trigger a send from $status for $type $side with $designation', async ({ status, designation, type, side }) => {
+    const doc = makeReferralDoc();
+    Object.assign(doc, { status, buyStatus: status, sellStatus: status, clientType: type,
+      inboundEmail: { channel: 'AHA' }, buySideAgent: { _id: 'cccccccccccccccccccccccc', ahaDesignation: designation } });
+    mockedGetCurrentSession.mockResolvedValueOnce({ user: { id: 'admin-1', role: 'admin' } } as any);
+    mockedReferralFindById.mockReturnValue(doc);
+    mockPaymentFindOneChain(null);
+    const response = await postHandler(makeRequest({ status: 'Paired', side }), { params: { id: 'ref-1' } });
+    expect(response.status).toBe(200);
+    expect(sendOnPair).not.toHaveBeenCalled();
   });
 
   it('does not notify admins when an admin persists a referral status change', async () => {

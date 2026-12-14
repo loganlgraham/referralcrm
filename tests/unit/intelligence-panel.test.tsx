@@ -40,6 +40,7 @@ describe('intelligence panel', () => {
       const method = init?.method ?? 'GET';
       const href = String(url);
       calls.push({ method, url: href, body: typeof init?.body === 'string' ? init.body : undefined });
+      if (href.endsWith('/automations')) return jsonResponse({ personId: 38620, enrollments: [], choices: [] });
       if (method === 'PUT') {
         return jsonResponse({ officialScoring: false, access: 'allowed', saved: true, link: { personId: 38620, participantKey: 'borrower' }, activity: { status: 'not_requested' } });
       }
@@ -58,19 +59,56 @@ describe('intelligence panel', () => {
 
     expect(await screen.findByText('Linked to FUB contact 38620')).toBeInTheDocument();
     expect(screen.getByText("Activity couldn't load.")).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Retry activity' }));
     await waitFor(() => expect(calls.filter((call) => call.url.includes('retry=1'))).toHaveLength(1));
     expect(calls.filter((call) => call.method === 'PUT')).toHaveLength(1);
     expect(screen.getByText('Linked to FUB contact 38620')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Change' }));
+    expect(screen.getByLabelText('Follow Up Boss person id')).toHaveValue('38620');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(screen.queryByLabelText('Follow Up Boss person id')).toBeNull();
+    expect(await screen.findByText('No active automations for this contact.')).toBeVisible();
   });
 
   it('shows access denied without a link form', async () => {
     global.fetch = jest.fn(async () => jsonResponse({ officialScoring: false, access: 'denied', link: null, activity: { status: 'not_requested' } }, 403)) as typeof fetch;
-    render(<IntelligencePanel referralId="ref-1" />);
+    render(<IntelligencePanel referralId="ref-1" viewerRole="admin" />);
     expect(await screen.findByText("You don't have access to this activity.")).toBeInTheDocument();
     expect(screen.queryByText('FUB stage')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Follow Up Boss person id')).not.toBeInTheDocument();
     expect(screen.queryByText('This is not no activity.')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Push to FUB' })).toBeNull();
+    expect(screen.queryByRole('link', { name: 'Open in FUB' })).toBeNull();
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['ready', 'unavailable', 'not_configured', 'not_found', 'no_activity'])('lets a manager open the saved customer once when activity is %s', async (status) => {
+    global.fetch = jest.fn(async (url: RequestInfo | URL) => {
+      if (String(url).endsWith('/automations')) return jsonResponse({ code: 'fub_automations_restricted' }, 503);
+      return jsonResponse({
+        access: 'allowed',
+        link: { personId: 38620, participantKey: 'borrower' },
+        activity: { status, projectedClosings: [] },
+      });
+    });
+    render(<IntelligencePanel referralId="ref-1" viewerRole="manager" />);
+    const open = await screen.findByRole('link', { name: 'Open in FUB' });
+    expect(open).toHaveAttribute('href', 'https://americanhomeagents3.followupboss.com/2/people/view/38620');
+    expect(open).toHaveAttribute('target', '_blank');
+    expect(open).toHaveAttribute('rel', 'noopener noreferrer');
+    if (status !== 'not_configured') expect(await screen.findByText(/hasn’t enabled automation access/)).toBeVisible();
+    expect(screen.getAllByRole('link')).toHaveLength(1);
+    expect(screen.queryByRole('button', { name: 'Push to FUB' })).toBeNull();
+    expect(global.fetch).not.toHaveBeenCalledWith(expect.stringContaining('fub-send'), expect.anything());
+  });
+
+  it.each([-1, 0, 1.1, Number.MAX_SAFE_INTEGER + 1])('excludes an invalid FUB record link for person ID %s', async (personId) => {
+    global.fetch = jest.fn(async () => jsonResponse({
+      access: 'allowed', link: { personId, participantKey: 'borrower' }, activity: { status: 'not_configured' },
+    }));
+    render(<IntelligencePanel referralId="ref-1" viewerRole="manager" />);
+    expect(await screen.findByText(/Linked to FUB contact/)).toBeVisible();
+    expect(screen.queryByRole('link', { name: 'Open in FUB' })).toBeNull();
   });
 
   it('keeps a saved link visible when Follow Up Boss is not configured', async () => {
@@ -137,6 +175,7 @@ describe('intelligence panel', () => {
     expect(await screen.findByText("This customer isn't linked.")).toBeInTheDocument();
     expect(bodies).toEqual([{ participantKey: 'borrower', personId: null }]);
     expect(screen.queryByText('Linked to FUB contact 38620')).not.toBeInTheDocument();
+    expect(screen.queryByRole('link', { name: 'Open in FUB' })).toBeNull();
   });
 
   it('keeps stored activity visible and puts an access failure in coverage details', async () => {

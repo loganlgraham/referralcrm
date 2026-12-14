@@ -7,10 +7,12 @@ export function FubAgentMapping({
   referralId,
   agentId,
   agentName,
+  onSaved,
 }: {
   referralId: string;
   agentId: string;
   agentName: string;
+  onSaved?: () => void;
 }) {
   const [users, setUsers] = useState<Array<{ id: number; name: string }>>([]);
   const [choice, setChoice] = useState('');
@@ -53,6 +55,7 @@ export function FubAgentMapping({
           (await res.json()).error || 'Could not save the agent link.',
         );
       setUsers([]);
+      onSaved?.();
       toast.success('Follow Up Boss agent linked.');
     } catch (err) {
       toast.error(

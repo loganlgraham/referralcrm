@@ -6,7 +6,8 @@ import { canUseMockFubFixture } from '@/lib/server/fixture-safety';
 import { liveFubEnabled, createLiveFubClient, getFubAgentChoices, readIntakeForHandoff } from '@/lib/server/live-fub-handoff';
 import { authorizeFubViewer } from '@/lib/server/intelligence-viewer';
 import { runMockFubApproval } from '@/lib/fub/mock-fub-orchestrator';
-import { readMockFubApprovalPreview, sendOnPair } from '@/lib/server/mock-fub-send';
+import { approveMockFubSend, readMockFubApprovalPreview, sendOnPair } from '@/lib/server/mock-fub-send';
+import { REFERRAL_STATUSES } from '@/constants/referrals';
 import { IntelligenceAgentLink, IntelligenceLink } from '@/models/intelligence-link';
 import { MockFubSendAttempt, FubSendAttempt } from '@/models/mock-fub';
 import { Referral } from '@/models/referral';
@@ -135,6 +136,123 @@ describe('mock FUB approval preview service', () => {
     attemptFind.mockReturnValue(leanChain(null));
   });
 
+  const actor = { referralId: 'aaaaaaaaaaaaaaaaaaaaaaaa', actorId: 'bbbbbbbbbbbbbbbbbbbbbbbb' };
+  const agentId = 'cccccccccccccccccccccccc';
+  const session = { user: { id: actor.actorId, role: 'admin' }, expires: '' } as const;
+
+  async function previewKey() {
+    const preview = await readMockFubApprovalPreview(actor);
+    if (!preview.ok) throw new Error(preview.message);
+    return preview.preview.approvalKey;
+  }
+
+  it.each(['AHA', 'AHA_OOS', 'AGIT'].flatMap(designation =>
+    REFERRAL_STATUSES.map(status => ({ designation, status }))
+  ))('allows a manual $designation push at $status without moving the referral', async ({ designation, status }) => {
+    const referral = {
+      origin: 'agent', clientType: 'Buyer', status, buyStatus: status,
+      assignedAgent: { _id: agentId, name: 'Agent', ahaDesignation: designation },
+      borrower: { name: 'Taylor Client' },
+    };
+    referralFind.mockReturnValue(referralChain(referral));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', personId: 42, steps: [] });
+    const approvalKey = await previewKey();
+    await expect(approveMockFubSend({ ...actor, approvalKey })).resolves.toMatchObject({ ok: true });
+    expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({
+      startAuditPlaybook: designation === 'AHA' && ['New Lead', 'Paired', 'In Communication', 'Active Lead'].includes(status),
+      fubUserId: designation === 'AHA' ? 71 : 73,
+      selectedAgentId: agentId,
+    }), expect.anything());
+    expect(referral).toMatchObject({ status, buyStatus: status });
+  });
+
+  it('keeps the automatic Paired precondition and uses the buy-side stage for a dual-sided referral', async () => {
+    referralFind.mockReturnValue(referralChain({
+      status: 'Paired', buyStatus: 'Closed', clientType: 'Both',
+      buySideAgent: { _id: agentId, name: 'Agent', ahaDesignation: 'AHA' },
+    }));
+    const approvalKey = await previewKey();
+    await expect(approveMockFubSend({ ...actor, approvalKey, expectedAgentId: agentId }))
+      .resolves.toMatchObject({ ok: false, code: 'not_paired' });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [] });
+    await approveMockFubSend({ ...actor, approvalKey });
+    expect(runMockFubApproval).toHaveBeenCalledWith(expect.objectContaining({ startAuditPlaybook: false }), expect.anything());
+  });
+
+  it('rechecks the live stage before starting the automation after notes', async () => {
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [] });
+    await approveMockFubSend({ ...actor, approvalKey: await previewKey() });
+    const [, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
+    referralFind.mockReturnValue(referralChain({ status: 'Under Contract',
+      buySideAgent: { _id: agentId, ahaDesignation: 'AHA' } }));
+    await expect(dependencies.client.startAuditPlaybook({ personId: 42, operationKey: 'audit' }))
+      .resolves.toMatchObject({ skipped: true });
+    expect(ensureFubAuditPlaybook).not.toHaveBeenCalled();
+  });
+
+  it('recognizes its own saved link on retry but blocks a change from OOS to AGIT with the same assignee', async () => {
+    const agent = { _id: agentId, name: 'Agent', ahaDesignation: 'AHA_OOS' };
+    referralFind.mockReturnValue(referralChain({ status: 'Active Lead', assignedAgent: agent }));
+    const approvalKey = await previewKey();
+    attemptFind.mockReturnValue(leanChain({ status: 'partial_failure', selectedAgentId: agentId, fubUserId: 73, personId: 42, approvalKey }));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    expect(await previewKey()).toBe(approvalKey);
+    agent.ahaDesignation = 'AGIT';
+    await expect(readMockFubApprovalPreview(actor)).resolves.toMatchObject({ ok: false, code: 'approval_changed' });
+    await expect(approveMockFubSend({ ...actor, approvalKey })).resolves.toMatchObject({ ok: false, code: 'approval_changed' });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([null, 43])('protects a customer link changed to %s during a partial send', async (fubPersonId) => {
+    const approvalKey = await previewKey();
+    attemptFind.mockReturnValue(leanChain({ status: 'partial_failure', selectedAgentId: agentId, fubUserId: 71, personId: 42, approvalKey }));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId }));
+    await expect(approveMockFubSend({ ...actor, approvalKey })).resolves.toMatchObject({ ok: false, code: 'approval_changed' });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
+  it('does not repeat a completed manual send when Paired is saved later', async () => {
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', userId: actor.actorId, access: { ok: true } });
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain({ status: 'success', personId: 42, approvalKey: 'already-sent' }));
+    await expect(sendOnPair(actor.referralId, session, agentId))
+      .resolves.toMatchObject({ sent: true, message: expect.stringContaining('already sent') });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
+  it('retains a completed send after unassignment without reviving an old customer link', async () => {
+    referralFind.mockReturnValue(referralChain({ status: 'Closed', assignedAgent: null }));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: null }));
+    attemptFind.mockReturnValue(leanChain({ status: 'success', personId: 42, approvalKey: 'already-sent' }));
+    await expect(readMockFubApprovalPreview(actor)).resolves.toMatchObject({
+      ok: true, preview: { attemptStatus: 'success', existingPersonId: null, approvalKey: 'already-sent' },
+    });
+    expect(getFubAgentChoices).not.toHaveBeenCalled();
+    expect(agentLinkFind).not.toHaveBeenCalled();
+  });
+
+  it('fails closed when the live coordinator directory is unavailable', async () => {
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    (getFubAgentChoices as jest.Mock).mockRejectedValueOnce(new Error('Directory unavailable'));
+    referralFind.mockReturnValue(referralChain({ status: 'New Lead', assignedAgent: { _id: agentId, ahaDesignation: 'AGIT' } }));
+    await expect(readMockFubApprovalPreview(actor)).resolves.toMatchObject({ ok: false, code: 'directory_unavailable' });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { assignedAgent: null, code: 'agent_missing' },
+    { assignedAgent: { _id: agentId }, code: 'designation_missing' },
+  ])('reports $code even with an AHA mailbox', async ({ assignedAgent, code }) => {
+    referralFind.mockReturnValue(referralChain({ inboundEmail: { channel: 'AHA' }, assignedAgent }));
+    await expect(readMockFubApprovalPreview(actor)).resolves.toMatchObject({ ok: false, code });
+    expect(runMockFubApproval).not.toHaveBeenCalled();
+  });
+
   it('shows the current manual override and its verified mapping', async () => {
     const result = await readMockFubApprovalPreview({
       referralId: 'aaaaaaaaaaaaaaaaaaaaaaaa',
@@ -156,7 +274,7 @@ describe('mock FUB approval preview service', () => {
     expect(result.preview.approvalKey).toMatch(/^[a-f0-9]{64}$/u);
   });
 
-  it.each(['AHA', 'AHA_OOS'])('adds the raw MC tag for %s but starts the playbook only for AHA', async channel => {
+  it.each(['AHA', 'AHA_OOS', 'AGIT'])('adds the raw MC tag for %s but starts the playbook only for AHA', async designation => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const referralId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
     const agentId = 'cccccccccccccccccccccccc';
@@ -168,15 +286,19 @@ describe('mock FUB approval preview service', () => {
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     (readIntakeForHandoff as jest.Mock).mockResolvedValue({ fields: { Source: 'JasonCr', 'So: (Source)': 'Google Search' }, note: 'Original intake' });
     referralFind.mockReturnValue(referralChain({
-      org: 'AHA', status: 'Paired', inboundEmail: { channel, messageId: 'archived-intake' },
+      org: 'AHA', status: 'Paired', inboundEmail: { channel: designation === 'AHA' ? 'AHA_OOS' : 'AHA', messageId: 'archived-intake' },
       source: 'Google Search', borrower: { name: 'Taylor Client' },
-      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
+      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: designation },
     }));
     (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
     await expect(sendOnPair(referralId, session, agentId)).resolves.toMatchObject({ sent: true });
     const [handoff, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
-    expect(handoff.tags).toEqual(channel === 'AHA' ? ['AFCLead'] : ['OOS Referral', 'AFCLead']);
-    expect(handoff.startAuditPlaybook).toBe(channel === 'AHA');
+    expect(handoff.tags).toEqual(designation === 'AHA' ? ['AFCLead'] :
+      designation === 'AGIT' ? ['OOS Referral', 'AFCLead', 'AGIT'] : ['OOS Referral', 'AFCLead']);
+    expect(handoff.startAuditPlaybook).toBe(designation === 'AHA');
+    expect(handoff.fubUserId).toBe(designation === 'AHA' ? 71 : 72);
+    expect(handoff.leadSource).toBe(designation === 'AHA' ? 'AFC' : undefined);
+    expect(handoff.allowReengagement).toBe(designation === 'AHA');
     expect(readIntakeForHandoff).not.toHaveBeenCalled();
     await dependencies.client.populateFields({ personId: 42, fields: handoff.intakeFields, operationKey: 'fields' });
     expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({ tags: ['JasonCr'] }));
@@ -189,9 +311,10 @@ describe('mock FUB approval preview service', () => {
   });
 
   it.each([
-    { channel: 'AHA', designation: 'AHA_OOS', clientType: 'Buyer', includesOos: false },
-    { channel: 'AHA_OOS', designation: 'AHA', clientType: 'Buyer', includesOos: true },
-    { channel: 'AHA_OOS', designation: 'AHA', clientType: 'Seller', includesOos: true },
+    { channel: 'AHA', designation: 'AHA_OOS', clientType: 'Buyer', includesOos: true },
+    { channel: 'AHA_OOS', designation: 'AHA', clientType: 'Buyer', includesOos: false },
+    { channel: 'AHA', designation: 'AHA_OOS', clientType: 'Seller', includesOos: true },
+    { channel: 'AHA_OOS', designation: 'AGIT', clientType: 'Buyer', includesOos: false },
   ])('maps current contacts for $channel / $clientType using the referral route', async ({ channel, designation, clientType, includesOos }) => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const referralId = 'aaaaaaaaaaaaaaaaaaaaaaaa';
@@ -231,7 +354,7 @@ describe('mock FUB approval preview service', () => {
     expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({ customFields: handoff.customFields }));
   });
 
-  it.each(['AHA', 'AHA_OOS'].flatMap(channel => [
+  it.each(['AHA', 'AHA_OOS', 'AGIT'].flatMap(channel => [
     { channel, borrower: { name: 'Taylor Client' }, clientName: 'Taylor Client' },
     { channel, borrower: { firstName: 'Taylor', lastName: 'Client' }, clientName: 'Taylor Client' },
     { channel, borrower: {}, clientName: null },
@@ -245,9 +368,9 @@ describe('mock FUB approval preview service', () => {
     (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     const referralQuery = referralChain({
-      org: 'AHA', status: 'Paired', inboundEmail: { channel },
+      org: 'AHA', status: 'Paired', inboundEmail: { channel: 'AHA' },
       borrower,
-      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
+      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: channel },
       initialNotes: 'Legacy private note',
       notes: [
         { content: 'Client needs help with a FSBO contract.', authorName: 'Kristen Truong' },
@@ -274,9 +397,7 @@ describe('mock FUB approval preview service', () => {
   it.each([
     { channel: undefined, designation: 'AHA', expectedSource: 'AFC' },
     { channel: 'AHA', designation: 'AHA', expectedSource: 'AFC' },
-    { channel: 'AHA', designation: 'AHA_OOS', expectedSource: undefined },
-    { channel: 'AHA', designation: 'AGIT', expectedSource: undefined },
-    { channel: 'AHA', designation: undefined, expectedSource: undefined },
+    { channel: 'AHA_OOS', designation: 'AHA', expectedSource: 'AFC' },
   ])('uses source $expectedSource for channel $channel and agent designation $designation', async ({ channel, designation, expectedSource }) => {
     const actorId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
     const agentId = 'cccccccccccccccccccccccc';
@@ -316,9 +437,9 @@ describe('mock FUB approval preview service', () => {
     (readIntakeForHandoff as jest.Mock).mockResolvedValue({ fields: { source: 'Original source' }, note: 'Original OOS email' });
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     referralFind.mockReturnValue(referralChain({
-      org: 'AHA', ahaBucket: 'AHA', inboundEmail: { channel: 'AHA_OOS', messageId: 'original-email' },
+      org: 'AHA', ahaBucket: 'AHA', inboundEmail: { channel: 'AHA', messageId: 'original-email' },
       status: 'Paired', borrower: { name: 'OOS Client' }, lender: { name: 'Umed Yatimov' },
-      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA' },
+      buySideAgent: { _id: agentId, name: 'Manual Agent', ahaDesignation: 'AHA_OOS' },
     }));
     (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
     await expect(readMockFubApprovalPreview({ referralId: 'aaaaaaaaaaaaaaaaaaaaaaaa', actorId })).resolves.toMatchObject({

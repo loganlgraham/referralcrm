@@ -1,4 +1,4 @@
-import type { IntakeRoute } from '@/lib/referral-routing';
+import type { FubReferralRoute } from '@/lib/referral-routing';
 import { formatPhoneNumber } from '@/utils/formatters';
 
 // Exact API names verified against AHA's existing FUB text-field definitions.
@@ -43,7 +43,7 @@ function contactFields(prefix: 'MC' | 'OOS', contact?: ContactDetails | null): F
 
 /** Missing values are omitted so a handoff never clears saved contact details. */
 export function buildFubContactCustomFields(input: {
-  route: IntakeRoute;
+  route: FubReferralRoute;
   mortgageConsultant?: ContactDetails | null;
   outOfStateAgent?: ContactDetails | null;
 }): FubContactCustomFields {

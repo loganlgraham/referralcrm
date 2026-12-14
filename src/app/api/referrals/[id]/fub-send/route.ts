@@ -12,6 +12,7 @@ import {
 } from '@/lib/server/mock-fub-send';
 
 type Params = { params: { id: string } };
+export const dynamic = 'force-dynamic';
 
 function isSameOrigin(request: NextRequest): boolean {
   return sameOriginRequest({
@@ -76,7 +77,7 @@ export async function GET(
       return NextResponse.json({ error: 'The Follow Up Boss agent directory could not be loaded.' }, {status:503});
     }
   }
-  return NextResponse.json(result.preview);
+  return NextResponse.json(result.preview, { headers: { 'Cache-Control': 'private, no-store' } });
 }
 
 export async function POST(

@@ -7,7 +7,7 @@ import { toast } from 'sonner';
 import { useSWRConfig } from 'swr';
 
 import { ReferralHeader } from '@/components/referrals/referral-header';
-import { referralWorkflowRoute } from '@/lib/referral-routing';
+import { fubReferralRoute, routingAgent } from '@/lib/referral-routing';
 import { IntelligencePanel } from '@/components/referrals/intelligence-panel';
 import { ReferralNotes } from '@/components/referrals/referral-notes';
 import { ReferralTimeline } from '@/components/referrals/referral-timeline';
@@ -366,7 +366,8 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
   const [referral, setReferral] = useState<ReferralDetail>(initialReferral);
   const origin = referral.origin ?? initialReferral.origin ?? null;
   const isAgentOrigin = origin === 'agent';
-  const workflowRoute = referralWorkflowRoute(referral);
+  const [fubRevision, setFubRevision] = useState(0);
+  const fubAgent = routingAgent(referral);
   const canViewSourceAndEndorser = viewerRole === 'admin';
   const canEditSourceAndEndorser = canViewSourceAndEndorser && !isAgentOrigin;
   const [isEditingDetails, setIsEditingDetails] = useState(false);
@@ -1644,6 +1645,7 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
           onBuySideAgentContactChange={handleBuySideAgentContactChange}
           onSellSideAgentContactChange={handleSellSideAgentContactChange}
           onMcContactChange={handleMcContactChange}
+          onFubChanged={() => setFubRevision((revision) => revision + 1)}
           backHref={listParams ? `/referrals?${listParams}` : '/referrals'}
           showNav={Boolean(showNav)}
           prevHref={prevReferralId ? buildNavHref(prevReferralId) : null}
@@ -1710,8 +1712,14 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
             </RailCard>
           }
         >
-          {(viewerRole === 'admin' || viewerRole === 'manager') && workflowRoute && (
-            <IntelligencePanel key={referralId + workflowRoute} referralId={referralId} borrowerName={referral.borrower.name} />
+          {(viewerRole === 'admin' || viewerRole === 'manager') && (
+            <IntelligencePanel
+              key={referralId}
+              referralId={referralId}
+              borrowerName={referral.borrower.name}
+              viewerRole={viewerRole}
+              refreshKey={[fubRevision, fubAgent?._id ?? fubAgent?.id, fubReferralRoute(referral), effectiveHeaderStatus, referral.buyStatus, referral.sellStatus].join(':')}
+            />
           )}
           <ReferralNotes
             key={referralId}

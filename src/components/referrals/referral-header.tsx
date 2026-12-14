@@ -27,7 +27,7 @@ import { SLAWidget } from '@/components/referrals/sla-widget';
 import type { Contact } from '@/components/referrals/contact-assignment';
 import { AdminTasksCard } from '@/components/referrals/admin-tasks-card';
 import { AdminDetailHeader } from '@/components/referrals/admin-referral-detail';
-import { needsInitialAgentSuggestion, referralWorkflowRoute } from '@/lib/referral-routing';
+import { fubReferralRoute, needsInitialAgentSuggestion, referralWorkflowRoute } from '@/lib/referral-routing';
 import { TeamCard } from '@/components/referrals/team-card';
 import { FubAgentMapping } from '@/components/referrals/fub-agent-mapping';
 import { AgentRecommendationPanel } from '@/components/referrals/agent-recommendation-panel';
@@ -123,6 +123,7 @@ type ReferralHeaderProps = {
   onBuySideAgentContactChange?: (contact: Contact | null) => void;
   onSellSideAgentContactChange?: (contact: Contact | null) => void;
   onMcContactChange?: (contact: Contact | null) => void;
+  onFubChanged?: () => void;
   /** Where the breadcrumb's "Referrals" link points (preserves list filters). */
   backHref?: string;
   showNav?: boolean;
@@ -153,6 +154,7 @@ export function ReferralHeader({
   onBuySideAgentContactChange,
   onSellSideAgentContactChange,
   onMcContactChange,
+  onFubChanged,
   backHref = '/referrals',
   showNav = false,
   prevHref = null,
@@ -426,6 +428,7 @@ export function ReferralHeader({
     [locationLabel]
   );
   const workflowRoute = referralWorkflowRoute(referral);
+  const fubRoute = fubReferralRoute(referral);
   const workflowAgent = referral.clientType === 'Seller' ? effectiveSellSideContact : effectiveBuySideContact;
   const showAgentRecommendation =
     (viewerRole === 'admin' || viewerRole === 'manager') && (Boolean(workflowRoute) || needsInitialAgentSuggestion(referral));
@@ -756,7 +759,7 @@ export function ReferralHeader({
   const latestSellDealStatusLabel = latestSellDealStatus ?? 'No deals yet';
   const showSplitStatus = isBothClientType && viewerRole === 'admin';
   const pairedFubEnabled =
-    viewerRole === 'admin' && workflowRoute !== null;
+    viewerRole === 'admin' && fubRoute !== null;
 
   const statusCardMeta = (
     <p className="text-[13px] text-foreground-subtle">
@@ -823,6 +826,7 @@ export function ReferralHeader({
                         onUnderContractIntentChange={onUnderContractIntentChange}
                         pairedFubEnabled={pairedFubEnabled}
                         fixtureFubApproval={referral.fixtureFubApproval === true}
+                        onFubChanged={onFubChanged}
                       />
                     </div>
                     <div className="space-y-2">
@@ -898,6 +902,7 @@ export function ReferralHeader({
                   onUnderContractIntentChange={onUnderContractIntentChange}
                   pairedFubEnabled={pairedFubEnabled}
                   fixtureFubApproval={referral.fixtureFubApproval === true}
+                  onFubChanged={onFubChanged}
                 />
               )}
             </div>
@@ -947,11 +952,13 @@ export function ReferralHeader({
             ) : null}
           />
 
-          {pairedFubEnabled && workflowRoute === 'AHA' && workflowAgent?.id && (
-            <FubAgentMapping key={workflowAgent.id} referralId={String(referral._id)} agentId={workflowAgent.id} agentName={workflowAgent.name || 'selected agent'} />
+          {pairedFubEnabled && fubRoute === 'AHA' && workflowAgent?.id && (
+            <FubAgentMapping key={workflowAgent.id} referralId={String(referral._id)} agentId={workflowAgent.id} agentName={workflowAgent.name || 'selected agent'} onSaved={onFubChanged} />
           )}
-          {pairedFubEnabled && workflowRoute === 'AHA_OOS' && (
-            <p className="text-xs text-foreground-subtle">Follow Up Boss assignee: Kristen Truong · Tag: OOS Referral</p>
+          {pairedFubEnabled && (fubRoute === 'AHA_OOS' || fubRoute === 'AGIT') && (
+            <p className="text-xs text-foreground-subtle">
+              Follow Up Boss assigns this referral to Kristen Truong with the {fubRoute === 'AGIT' ? 'OOS Referral and AGIT tags' : 'OOS Referral tag'}.
+            </p>
           )}
 
           {viewerRole === 'agent' && status === 'Paired' && (

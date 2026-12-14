@@ -56,9 +56,14 @@ export async function loginAs(page: Page, role: E2ERole) {
   const { identifier, password } = requireRole(role);
   const { postLoginUrl } = roleAuthConfig(role);
 
-  await page.goto('/login');
+  // The server-rendered controls are visible before React binds their events.
+  // The session provider reads the session when each new document hydrates.
+  const sessionReady = (url: RegExp) => page.waitForResponse((response) =>
+    new URL(response.url()).pathname === '/api/auth/session' && url.test(page.url()) && response.ok()
+  );
+  await Promise.all([sessionReady(/\/login\/?$/), page.goto('/login')]);
   await page.getByLabel('Username or email').fill(identifier);
   await page.getByLabel('Password').fill(password);
-  await page.getByRole('button', { name: 'Sign in' }).click();
+  await Promise.all([sessionReady(postLoginUrl), page.getByRole('button', { name: 'Sign in' }).click()]);
   await expect(page).toHaveURL(postLoginUrl, { timeout: 30_000 });
 }

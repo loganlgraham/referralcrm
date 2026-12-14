@@ -68,6 +68,7 @@ interface Props {
   onUnderContractIntentChange?: (isPreparing: boolean) => void;
   pairedFubEnabled?: boolean;
   fixtureFubApproval?: boolean;
+  onFubChanged?: () => void;
 }
 
 /** Fields the prompts collect on top of the status itself. */
@@ -104,6 +105,7 @@ export function StatusChanger({
   onUnderContractIntentChange,
   pairedFubEnabled = false,
   fixtureFubApproval = false,
+  onFubChanged,
 }: Props) {
   const router = useRouter();
   const normalizedStatus = useMemo(() => normalizeReferralStatus(status) ?? status, [status]);
@@ -179,6 +181,7 @@ export function StatusChanger({
       onStatusChanged?.(resolvedStatus, { ...body, previousStatus });
       const handoff = body.pairedHandoff as PairedHandoff | undefined;
       if (handoff) {
+        onFubChanged?.();
         if (handoff.sent) toast.success(handoff.message);
         else toast.warning(handoff.message);
       } else if (showSuccessToast) {
@@ -306,23 +309,23 @@ export function StatusChanger({
         toastId,
         error instanceof Error ? error.message : 'The FUB send could not start.',
       );
+    } finally {
+      onFubChanged?.();
     }
   }
 
   /** Statuses needing more information collect it first instead of writing straight through. */
   const selectStatus = async (nextStatus: ReferralStatus) => {
-    if (nextStatus === 'Paired' && pairedFubEnabled && (persistedStatus === 'Paired' || fixtureFubApproval)) {
+    if (nextStatus === 'Paired' && persistedStatus === 'Paired') return;
+    if (nextStatus === 'Paired' && pairedFubEnabled && fixtureFubApproval) {
       setPrompting(true);
       try {
         const response = await fetch(`/api/referrals/${referralId}/fub-send`, { cache: 'no-store' });
         if (!response.ok) throw new Error('Could not check the Follow Up Boss handoff.');
         const preview = await response.json() as MockFubApprovalPreview;
-        if (preview.attemptStatus === 'success') toast.success('This referral was already sent to Follow Up Boss.');
-        else if (fixtureFubApproval && persistedStatus !== 'Paired') {
-          const choice = await confirmPairedFubSend(preview);
-          if (choice === 'cancel' || !await submitStatus('Paired', persistedStatus)) return;
-          if (choice === 'send') await submitMockFubApproval(preview.approvalKey);
-        } else await submitMockFubApproval(preview.approvalKey);
+        const choice = preview.attemptStatus === 'success' ? 'paired_only' : await confirmPairedFubSend(preview);
+        if (choice === 'cancel' || !await submitStatus('Paired', persistedStatus)) return;
+        if (choice === 'send') await submitMockFubApproval(preview.approvalKey);
       } catch (error) {
         toast.error(error instanceof Error ? error.message : 'Follow Up Boss is unavailable.');
       } finally {
@@ -398,9 +401,6 @@ export function StatusChanger({
   const bothVisible = showStatusControl && showPreApproval;
   return (
     <div className="space-y-4">
-      {pairedFubEnabled && persistedStatus === 'Paired' && (
-        <button type="button" disabled={loading || prompting} className="text-sm font-semibold underline" onClick={() => void selectStatus('Paired')}>Send to Follow Up Boss</button>
-      )}
       <div className={layout === 'row' && bothVisible ? 'grid gap-4 sm:grid-cols-2' : 'space-y-4'}>
         {showStatusControl && (
           <div className="space-y-1">

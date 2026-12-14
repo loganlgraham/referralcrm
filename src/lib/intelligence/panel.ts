@@ -69,7 +69,7 @@ export function sameOriginRequest(input: { requestOrigin: string | null; pageOri
 export function parseFubPersonId(value: unknown): number | null | 'invalid' {
   if (value === null || value === '') return null;
   if (typeof value === 'number' && Number.isSafeInteger(value) && value > 0) return value;
-  if (typeof value === 'string' && /^[1-9]\d*$/.test(value)) return Number(value);
+  if (typeof value === 'string' && /^[1-9]\d*$/.test(value) && Number.isSafeInteger(Number(value))) return Number(value);
   return 'invalid';
 }
 

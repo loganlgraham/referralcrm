@@ -1,19 +1,21 @@
 /**
- * Real-application fixture for the admin-approved Paired → mock FUB flow.
+ * Real-application fixture for Paired and manual pushes to mock FUB.
  * It always creates memory Mongo, verifies the live target, and drives Next.js
  * through a browser. No live Follow Up Boss client exists in this process.
  */
 import { spawn, type ChildProcess } from 'node:child_process';
 import { writeFileSync } from 'node:fs';
 
-import { chromium, type Browser, type Page } from '@playwright/test';
+import { chromium, expect, type Browser, type Page } from '@playwright/test';
 import bcrypt from 'bcryptjs';
 import mongoose, { Types } from 'mongoose';
 import { encode } from 'next-auth/jwt';
 
 import { connectMongo } from '../src/lib/mongoose';
+import { VERIFIED_FUB_ACCOUNT_ID, VERIFIED_FUB_DOMAIN } from '../src/lib/intelligence/access-control';
 import { Agent } from '../src/models/agent';
-import { IntelligenceAgentLink, IntelligenceLink } from '../src/models/intelligence-link';
+import { IntelligenceAccess, IntelligenceAgentLink, IntelligenceLink } from '../src/models/intelligence-link';
+import { LenderMC } from '../src/models/lender';
 import { MockFubPerson, MockFubSendAttempt } from '../src/models/mock-fub';
 import { Referral } from '../src/models/referral';
 import { User } from '../src/models/user';
@@ -87,10 +89,32 @@ async function moveToPaired(page: Page): Promise<void> {
   await page.getByRole('button', { name: 'Move to Paired' }).click();
 }
 
+function communicationCard(page: Page) {
+  return page.getByRole('region', { name: 'Customer communication' });
+}
+
+async function pushFromCard(page: Page, referralId: string) {
+  await page.goto(`${baseUrl}/referrals/${referralId}`);
+  const card = communicationCard(page);
+  const open = card.getByRole('link', { name: 'Open in FUB' });
+  const push = card.getByRole('button', { name: 'Push to FUB', exact: true });
+  await expect(push).toBeEnabled({ timeout: 30_000 });
+  await expect(open).toHaveCount(0);
+  await push.click();
+  await expect(card.getByRole('button', { name: 'Sent to FUB' })).toBeDisabled({ timeout: 30_000 });
+  const person = await MockFubPerson.findOne({ fixtureRunId, referralId: new Types.ObjectId(referralId) }).orFail();
+  await expect(open).toHaveAttribute('href', `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${person.personId}`);
+  await expect(open).toHaveAttribute('target', '_blank');
+  await expect(open).toHaveAttribute('rel', /noopener/u);
+  return person;
+}
+
 async function createReferral(input: {
   suffix: string;
   name: string;
-  assignedAgentId: Types.ObjectId;
+  assignedAgentId?: Types.ObjectId;
+  lenderId?: Types.ObjectId;
+  status?: 'New Lead' | 'Active Lead' | 'Closed';
   selectionSource?: 'auto' | 'manual';
   bucket?: 'AHA' | 'AHA_OOS';
 }): Promise<FixtureReferral> {
@@ -115,9 +139,10 @@ async function createReferral(input: {
     inboundEmail: { messageId: `fixture-${input.suffix}`, channel: input.bucket ?? 'AHA' },
     assignedAgent: input.assignedAgentId,
     buySideAgent: input.assignedAgentId,
+    lender: input.lenderId,
     agentSelectionSource: input.selectionSource ?? 'manual',
-    status: 'New Lead',
-    buyStatus: 'New Lead',
+    status: input.status ?? 'New Lead',
+    buyStatus: input.status ?? 'New Lead',
     sellStatus: 'New Lead',
   });
   return { id: String(document._id), name: input.name };
@@ -135,7 +160,18 @@ async function seedFixture(): Promise<{
     role: 'admin',
     passwordHash,
   });
-  const [suggested, manual, ambiguousOther, unmapped] = await Agent.create([
+  await IntelligenceAccess.create({
+    organization: 'AHA',
+    fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
+    userId: admin._id,
+    createdBy: admin._id,
+  });
+  const lender = await LenderMC.create({
+    name: 'Fixture Consultant',
+    email: 'consultant@fixture.example',
+    phone: '303-555-0115',
+  });
+  const [suggested, manual, ambiguousOther, unmapped, oos, agit] = await Agent.create([
     {
       name: 'Suggested Agent',
       email: 'suggested-agent@fixture.example',
@@ -164,6 +200,16 @@ async function seedFixture(): Promise<{
       active: true,
       ahaDesignation: 'AHA',
     },
+    {
+      name: 'Out of State Agent',
+      email: 'oos@fixture.example',
+      ahaDesignation: 'AHA_OOS',
+    },
+    {
+      name: 'AGIT Agent',
+      email: 'agit@fixture.example',
+      ahaDesignation: 'AGIT',
+    },
   ]);
 
   const audit = (nextPersonId: number) => [
@@ -178,21 +224,21 @@ async function seedFixture(): Promise<{
   await IntelligenceAgentLink.create([
     {
       organization: 'AHA',
-      fubAccountId: '1846967076',
+      fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
       agentId: manual._id,
       fubUserId: 71,
       audit: audit(71),
     },
     {
       organization: 'AHA',
-      fubAccountId: '1846967076',
+      fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
       agentId: suggested._id,
       fubUserId: 72,
       audit: audit(72),
     },
     {
       organization: 'AHA',
-      fubAccountId: '1846967076',
+      fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
       agentId: ambiguousOther._id,
       fubUserId: 72,
       audit: audit(72),
@@ -204,6 +250,7 @@ async function seedFixture(): Promise<{
       suffix: '1001',
       name: 'Weston Fixture',
       assignedAgentId: manual._id,
+      lenderId: lender._id,
     }),
     createReferral({
       suffix: '1002',
@@ -229,16 +276,37 @@ async function seedFixture(): Promise<{
       suffix: '1006',
       name: 'Mobile Fixture',
       assignedAgentId: manual._id,
+      status: 'Active Lead',
+      bucket: 'AHA_OOS',
     }),
     createReferral({
       suffix: '1007',
-      name: 'Out Of Scope',
-      assignedAgentId: manual._id,
-      bucket: 'AHA_OOS',
+      name: 'OOS Fixture',
+      assignedAgentId: oos._id,
     }),
     createReferral({
       suffix: '1008',
       name: 'Duplicate Approval',
+      assignedAgentId: manual._id,
+    }),
+    createReferral({
+      suffix: '1009',
+      name: 'No Assignment',
+    }),
+    createReferral({
+      suffix: '1010',
+      name: 'AGIT Fixture',
+      assignedAgentId: agit._id,
+    }),
+    createReferral({
+      suffix: '1011',
+      name: 'Closed Fixture',
+      assignedAgentId: manual._id,
+      status: 'Closed',
+    }),
+    createReferral({
+      suffix: '1012',
+      name: 'Mobile Pairing',
       assignedAgentId: manual._id,
     }),
   ]);
@@ -251,12 +319,16 @@ async function seedFixture(): Promise<{
     'mobile',
     'oos',
     'duplicate',
+    'unassigned',
+    'agit',
+    'closed',
+    'mobilePairing',
   ];
   const referrals = Object.fromEntries(keys.map((key, index) => [key, entries[index]]));
 
   await IntelligenceLink.create({
     organization: 'AHA',
-    fubAccountId: '1846967076',
+    fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
     referralId: new Types.ObjectId(referrals.weston.id),
     participantKey: 'borrower',
     fubPersonId: 38620,
@@ -325,10 +397,24 @@ async function runBrowserFlow(
 ): Promise<ScenarioResult[]> {
   const results: ScenarioResult[] = [];
   const desktop = await browser.newContext({ viewport: { width: 1440, height: 1000 } });
+  // Verify the actual new-tab behavior while keeping the browser off live FUB.
+  await desktop.route('https://*.followupboss.com/**', route =>
+    route.fulfill({ contentType: 'text/html', body: '<title>Mock FUB record</title>' }),
+  );
   const page = await desktop.newPage();
   await authenticateAdmin(page, adminId);
 
   await page.goto(`${baseUrl}/referrals/${referrals.weston.id}`);
+  const card = communicationCard(page);
+  const open = card.getByRole('link', { name: 'Open in FUB' });
+  const existingUrl = `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/38620`;
+  await expect(open).toHaveAttribute('href', existingUrl, { timeout: 30_000 });
+  await expect(card.getByRole('button', { name: 'Push to FUB' })).toBeEnabled();
+  const [newTab] = await Promise.all([desktop.waitForEvent('page'), open.click()]);
+  await expect(newTab).toHaveURL(existingUrl);
+  await expect(newTab).toHaveTitle('Mock FUB record');
+  await newTab.close();
+  await expect(page).toHaveURL(`${baseUrl}/referrals/${referrals.weston.id}`);
   await moveToPaired(page);
   await page.getByRole('heading', { name: 'Confirm Paired → FUB' }).waitFor();
   const selectedManual =
@@ -339,6 +425,8 @@ async function runBrowserFlow(
   );
   await page.getByRole('button', { name: 'Pair and send to FUB' }).click();
   await page.getByText('Paired saved and sent to Follow Up Boss.').waitFor();
+  await expect(card.getByRole('button', { name: 'Sent to FUB' })).toBeDisabled();
+  await expect(page.getByText('Send to Follow Up Boss', { exact: true })).toHaveCount(0);
   await page.screenshot({
     path: '/tmp/paired-fub-desktop.png',
     fullPage: true,
@@ -357,14 +445,17 @@ async function runBrowserFlow(
   }).lean<Record<string, any> | null>();
   results.push({
     id: 'manual-existing-link',
-    title: 'Manual override and existing customer link',
+    title: 'Existing FUB link opens in a new tab and reengagement keeps the current agent',
     ok:
       selectedManual &&
       desktopFits &&
       westonAttempt?.status === 'success' &&
       westonLink?.fubPersonId === 38620 &&
       westonPerson?.fields?.referrioSource === 'Preserve this populated value' &&
-      westonPerson?.assignedUserId === 71,
+      westonPerson?.assignedUserId === 44 &&
+      westonPerson?.notes?.length === 1 &&
+      westonPerson.notes[0].label === 'Reengaged with AFC' &&
+      westonPerson.automationEnrollments.length === 0,
     detail: `status=${westonAttempt?.status} person=${westonLink?.fubPersonId} assigned=${westonPerson?.assignedUserId}`,
   });
 
@@ -391,6 +482,8 @@ async function runBrowserFlow(
   });
 
   await page.goto(`${baseUrl}/referrals/${referrals.missing.id}`);
+  await expect(card).toContainText('Verify the Follow Up Boss account for Unmapped Agent');
+  await expect(card.getByRole('button', { name: 'Push to FUB' })).toBeDisabled();
   await moveToPaired(page);
   await page.getByText(/does not have a verified FUB user mapping/u).waitFor();
   await page.getByRole('button', { name: 'Move to Paired only' }).click();
@@ -410,8 +503,9 @@ async function runBrowserFlow(
   await moveToPaired(page);
   await page.getByRole('button', { name: 'Pair and send to FUB' }).click();
   await page.getByText(/The FUB send is incomplete/u).waitFor();
-  await page.getByRole('button', { name: 'Retry safe steps' }).click();
-  await page.getByText(/The FUB send recovered and finished/u).waitFor();
+  await expect(open).toBeVisible();
+  await card.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(card.getByRole('button', { name: 'Sent to FUB' })).toBeDisabled();
   const partialAttempt = await MockFubSendAttempt.findOne({
     fixtureRunId,
     referralId: new Types.ObjectId(referrals.partial.id),
@@ -465,19 +559,49 @@ async function runBrowserFlow(
     detail: `statusApi=${ordinaryStatus} attempts=0`,
   });
 
-  await page.goto(`${baseUrl}/referrals/${referrals.oos.id}`);
-  await moveToPaired(page);
-  await page.getByText('Referral status updated').waitFor();
+  await page.goto(`${baseUrl}/referrals/${referrals.unassigned.id}`);
+  await expect(card).toContainText('Assign an agent before pushing to FUB.');
+  await expect(card.getByRole('button', { name: 'Push to FUB' })).toBeDisabled();
+  await expect(open).toHaveCount(0);
   results.push({
-    id: 'oos-out-of-scope',
-    title: 'AHA OOS remains out of scope',
-    ok:
-      (await page.getByRole('heading', { name: 'Confirm Paired → FUB' }).count()) === 0 &&
-      (await MockFubSendAttempt.countDocuments({
-        fixtureRunId,
-        referralId: new Types.ObjectId(referrals.oos.id),
-      })) === 0,
-    detail: 'Paired normally with no FUB confirmation or attempt',
+    id: 'unassigned',
+    title: 'Unassigned referral still shows the push button',
+    ok: await MockFubSendAttempt.countDocuments({ fixtureRunId, referralId: referrals.unassigned.id }) === 0,
+    detail: 'No assignment, no attempt',
+  });
+
+  for (const key of ['oos', 'agit'] as const) {
+    const referralId = referrals[key].id;
+    const person = await pushFromCard(page, referralId);
+    const expected = key === 'agit' ? ['OOS Referral', 'AFCLead', 'AGIT'] : ['OOS Referral', 'AFCLead'];
+    expect([...person.tags].sort()).toEqual(expected.sort());
+    expect(person.assignedUserId).toBe(73);
+    expect(person.automationEnrollments).toHaveLength(0);
+    expect(person.notes).toHaveLength(3);
+    expect((await Referral.findById(referralId).orFail()).status).toBe('New Lead');
+    await moveToPaired(page);
+    await expect(page.getByRole('button', { name: 'Paired (current stage)' })).toBeVisible();
+    await page.reload();
+    await expect(card.getByRole('button', { name: 'Sent to FUB' })).toBeDisabled();
+    await expect(open).toBeVisible();
+    const attempt = await MockFubSendAttempt.findOne({ fixtureRunId, referralId }).orFail();
+    results.push({
+      id: `manual-${key}`,
+      title: `Manual ${key.toUpperCase()} handoff before pairing uses the assigned agent's designation`,
+      ok: attempt.steps.every((step: { attempts: number }) => step.attempts === 1) &&
+        await MockFubSendAttempt.countDocuments({ fixtureRunId, referralId }) === 1,
+      detail: `assignee=${person.assignedUserId} tags=${person.tags.join(',')}`,
+    });
+  }
+
+  const closed = await pushFromCard(page, referrals.closed.id);
+  const closedReferral = await Referral.findById(referrals.closed.id).orFail();
+  results.push({
+    id: 'closed',
+    title: 'Manual push keeps a closed referral closed and skips the audit playbook',
+    ok: closed.assignedUserId === 71 && closed.automationEnrollments.length === 0 &&
+      closedReferral.status === 'Closed' && closedReferral.buyStatus === 'Closed',
+    detail: `status=${closedReferral.status} automationCount=${closed.automationEnrollments.length}`,
   });
 
   const unauthenticated = await browser.newContext();
@@ -496,7 +620,22 @@ async function runBrowserFlow(
   const mobile = await browser.newContext({ viewport: { width: 390, height: 844 } });
   const mobilePage = await mobile.newPage();
   await authenticateAdmin(mobilePage, adminId);
-  await mobilePage.goto(`${baseUrl}/referrals/${referrals.mobile.id}`);
+  const mobilePerson = await pushFromCard(mobilePage, referrals.mobile.id);
+  const mobileCard = communicationCard(mobilePage);
+  const actionBoxes = await Promise.all([
+    mobileCard.getByRole('link', { name: 'Open in FUB' }).boundingBox(),
+    mobileCard.getByRole('button', { name: 'Sent to FUB' }).boundingBox(),
+  ]);
+  await mobileCard.screenshot({ path: '/tmp/manual-fub-390.png' });
+  results.push({
+    id: 'manual-mobile',
+    title: 'Active Lead push from the card fits on mobile and uses AHA despite OOS intake',
+    ok: mobilePerson.assignedUserId === 71 && mobilePerson.automationEnrollments.length === 1 &&
+      (await Referral.findById(referrals.mobile.id).orFail()).status === 'Active Lead' &&
+      actionBoxes.every(box => box && box.x >= 0 && box.x + box.width <= 390),
+    detail: `assignee=${mobilePerson.assignedUserId} automationCount=${mobilePerson.automationEnrollments.length}`,
+  });
+  await mobilePage.goto(`${baseUrl}/referrals/${referrals.mobilePairing.id}`);
   await moveToPaired(mobilePage);
   await mobilePage.getByRole('heading', { name: 'Confirm Paired → FUB' }).waitFor();
   await mobilePage.screenshot({
@@ -563,7 +702,11 @@ async function main(): Promise<void> {
     NEXTAUTH_URL: baseUrl,
     NEXTAUTH_SECRET: 'paired-fub-fixture-secret',
     AUTH_SECRET: 'paired-fub-fixture-secret',
-    REFERRIO_FUB_ACCOUNT_ID: '1846967076',
+    REFERRIO_FUB_ACCOUNT_ID: VERIFIED_FUB_ACCOUNT_ID,
+    REFERRIO_INTEGRATION_SECRET: '',
+    REFERRIO_INTELLIGENCE_URL: '',
+    RESEND_API_KEY: '',
+    OPENAI_API_KEY: '',
   });
   delete process.env.VERCEL_ENV;
 

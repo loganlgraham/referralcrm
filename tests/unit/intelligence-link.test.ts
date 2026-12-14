@@ -29,6 +29,7 @@ describe('explicit intelligence links', () => {
     const cleared = setCustomerLink(repo, { ...base, referralId: 'ref-1', participantKey: 'borrower', personId: null });
     expect(cleared.ok && cleared.link.fubPersonId).toBeNull();
     expect(setCustomerLink(repo, { ...base, referralId: 'ref-1', participantKey: 'borrower', personId: 'casey@example.com' }).ok).toBe(false);
+    expect(setCustomerLink(repo, { ...base, referralId: 'ref-1', participantKey: 'borrower', personId: '9007199254740993' }).ok).toBe(false);
   });
 
   it('maps an agent without changing the stored person link', () => {

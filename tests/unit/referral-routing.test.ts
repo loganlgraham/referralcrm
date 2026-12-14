@@ -1,7 +1,27 @@
-import { referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
+import { fubReferralRoute, referralWorkflowRoute, routingAgent } from '@/lib/referral-routing';
 
 const local = { ahaDesignation: 'AHA' };
 const oos = { ahaDesignation: 'AHA_OOS' };
+const agit = { ahaDesignation: 'AGIT' };
+
+describe('outbound FUB routing', () => {
+  it.each([local, oos, agit])('uses $ahaDesignation even for imported and agent-created referrals', (agent) => {
+    for (const channel of ['AHA', 'AHA_OOS']) {
+      const referral = { inboundEmail: { channel }, assignedAgent: agent };
+      expect(fubReferralRoute(referral)).toBe(agent.ahaDesignation);
+      expect(referralWorkflowRoute(referral)).toBe(channel);
+    }
+    expect(fubReferralRoute({ origin: 'agent', buySideAgent: agent })).toBe(agent.ahaDesignation);
+  });
+
+  it('uses the correct side and never guesses a destination from an intake or opposite agent', () => {
+    expect(fubReferralRoute({ clientType: 'Seller', assignedAgent: local, sellSideAgent: agit })).toBe('AGIT');
+    expect(fubReferralRoute({ clientType: 'Both', buySideAgent: oos, sellSideAgent: local })).toBe('AHA_OOS');
+    expect(fubReferralRoute({ clientType: 'Both', assignedAgent: local, sellSideAgent: local })).toBeNull();
+    expect(fubReferralRoute({ inboundEmail: { channel: 'AHA' } })).toBeNull();
+    expect(fubReferralRoute({ assignedAgent: { ahaDesignation: null }, inboundEmail: { channel: 'AHA' } })).toBeNull();
+  });
+});
 
 describe('referral workflow routing', () => {
   it('keeps the import mailbox when the assigned agent is from another network', () => {

@@ -1,4 +1,5 @@
-import { REFERRAL_TIMELINE_OPTIONS } from '@/constants/referrals';
+import { normalizeReferralStatus, REFERRAL_TIMELINE_OPTIONS } from '@/constants/referrals';
+import type { FubReferralRoute } from '@/lib/referral-routing';
 import { formatCurrencyWhole, formatPhoneNumber } from '@/utils/formatters';
 
 export type AgentFubMapping = {
@@ -17,6 +18,24 @@ export const AHA_OOS_FUB_TAG = 'OOS Referral';
 export const AFC_LEAD_FUB_TAG = 'AFCLead';
 // Verified in AHA account 1846967076: Logan's American Financing Lender user.
 export const AFC_FUB_LENDER_ID = 6;
+
+export function fubAssignmentTags(route: FubReferralRoute): string[] {
+  switch (route) {
+    case 'AHA': return [AFC_LEAD_FUB_TAG];
+    case 'AHA_OOS': return [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG];
+    case 'AGIT': return [AHA_OOS_FUB_TAG, AFC_LEAD_FUB_TAG, 'AGIT'];
+    default: {
+      const exhaustive: never = route;
+      throw new Error(`Unsupported FUB assignment: ${exhaustive}`);
+    }
+  }
+}
+
+export function shouldStartFubAudit(route: FubReferralRoute, status: string): boolean {
+  const stage = normalizeReferralStatus(status);
+  return route === 'AHA' && (stage === 'New Lead' || stage === 'Paired' ||
+    stage === 'In Communication' || stage === 'Active Lead');
+}
 
 /** Resolve the coordinator in the verified account; never fall back to the paired agent. */
 export function resolveOosFubMapping(users: readonly { id: number; name: string }[]): VerifiedAgentMapping {

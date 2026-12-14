@@ -1,13 +1,13 @@
 import type { NextRequest } from 'next/server';
 import { trustedIntelligenceUrl } from '@/lib/intelligence/remote';
 import { sameOriginRequest, type IntelligenceOrg } from '@/lib/intelligence/panel';
-import { referralWorkflowRoute, routingAgent, type RoutingSource } from '@/lib/referral-routing';
+import { fubReferralRoute, routingAgent, type RoutingSource } from '@/lib/referral-routing';
 import { Types } from 'mongoose';
 import { getCurrentSession } from '@/lib/auth';
 import { connectMongo } from '@/lib/mongoose';
 import { Referral } from '@/models/referral';
 import { canViewReferral } from '@/lib/rbac';
-import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
+import { VERIFIED_FUB_ACCOUNT_ID, VERIFIED_FUB_ORGANIZATION } from '@/lib/intelligence/access-control';
 import { authorizeFubViewer } from '@/lib/server/intelligence-viewer';
 
 export async function loadAuthorized(referralId: string): Promise<
@@ -38,12 +38,14 @@ export async function loadAuthorized(referralId: string): Promise<
     assignedAgent?: { _id?: Types.ObjectId; name?: string } | Types.ObjectId | null;
   } | null>();
   if (!referral || referral.deletedAt) return { ok: false, status: 404, reason: 'referral' };
-  const organization: IntelligenceOrg = referralWorkflowRoute(referral) ? 'AHA' : 'AFC';
+  // All three designations share one verified FUB account. A saved link is still
+  // readable by its authorized viewers while an assignment is incomplete.
+  const organization = VERIFIED_FUB_ORGANIZATION;
   // Fall back to the verified AHA account so a missing preview env still finds saved links.
   const configuredAccountId = process.env.REFERRIO_FUB_ACCOUNT_ID ?? '';
   const accountId = configuredAccountId || VERIFIED_FUB_ACCOUNT_ID;
   const canView = canViewReferral(session, {
-    org: organization,
+    org: referral.org ?? organization,
     assignedAgent: referral.assignedAgent ?? undefined,
   });
   const { access, userId, role } = await authorizeFubViewer({ session, organization, accountId, canViewReferral: canView });
@@ -60,7 +62,7 @@ export async function loadAuthorized(referralId: string): Promise<
     configured: Boolean(configuredAccountId && secret && url),
     referralId,
     userId: userId ?? '',
-    agentId: agent?._id ? String(agent._id) : null,
+    agentId: agent?._id && fubReferralRoute(referral) === 'AHA' ? String(agent._id) : null,
     referrioAgent: agent?.name ?? null,
     secret,
     url,
