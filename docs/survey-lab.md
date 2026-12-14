@@ -1,6 +1,6 @@
 # Try closing surveys locally
 
-Use Node 24 in a checkout without Next.js environment files. Run `npm ci` once to install dependencies, then run `npm run survey:lab`. The first run may download a MongoDB binary. Open [the survey lab](http://127.0.0.1:4317/login?callbackUrl=/survey-lab) and sign in as `surveyadmin` with password `survey-demo`. The optional accounts `surveyagent` and `surveymc` use the same password so you can check what each role sees.
+Use Node 24 in a checkout without Next.js environment files. Run `npm ci` once to install dependencies, then run `npm run survey:lab`. The first run may download a MongoDB binary. Open [the survey lab](http://127.0.0.1:4317/login?callbackUrl=/survey-lab) and sign in as `surveyadmin` with password `survey-demo`. The optional accounts `surveyagent` (AHA), `surveyoos` (out of state), and `surveymc` use the same password so you can check what each role sees.
 
 The lab runs the CRM with fictional data and a temporary database. It captures emails locally. Restarting the command clears the inbox, resets the referrals and invalidates old survey links. Use only fictional details. Stop the server with Ctrl+C. If port 4317 is occupied, use `SURVEY_LAB_PORT=4318 npm run survey:lab` and follow the URL printed in the terminal.
 

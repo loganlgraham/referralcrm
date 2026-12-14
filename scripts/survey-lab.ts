@@ -13,29 +13,36 @@ import { Referral } from '../src/models/referral';
 import { Payment } from '../src/models/payment';
 import { NPSToken } from '../src/models/nps-token';
 import { generateNPSToken, updateNPSScore } from '../src/lib/server/nps';
+import { labPassword, labUsernames } from './survey-lab-accounts';
 
 const daysAgo = (days: number) => new Date(Date.now() - days * 86400000);
-const password = 'survey-demo';
 
 async function seed() {
-  const passwordHash = await bcrypt.hash(password, 10);
-  const [admin, agentLogin, mcLogin] = await User.create([
+  const passwordHash = await bcrypt.hash(labPassword, 10);
+  const [admin, agentLogin, oosLogin, mcLogin] = await User.create([
     {
-      username: 'surveyadmin',
+      username: labUsernames.admin,
       name: 'Demo Admin',
       email: 'admin@example.com',
       role: 'admin',
       passwordHash,
     },
     {
-      username: 'surveyagent',
+      username: labUsernames['aha-agent'],
       name: 'Sarah Johnson',
       email: 'sarah@example.com',
       role: 'agent',
       passwordHash,
     },
     {
-      username: 'surveymc',
+      username: labUsernames['oos-agent'],
+      name: 'Max Bell',
+      email: 'max@example.com',
+      role: 'agent',
+      passwordHash,
+    },
+    {
+      username: labUsernames.mc,
       name: 'Chris Lee',
       email: 'chris@example.com',
       role: 'mortgage-consultant',
@@ -55,6 +62,7 @@ async function seed() {
       email: 'max@example.com',
       phone: '303-555-0102',
       ahaDesignation: 'AHA_OOS',
+      userId: oosLogin._id,
     },
     {
       name: 'Jordan Shaw',
@@ -361,7 +369,7 @@ async function main() {
     console.log(
       'Survey lab',
       origin + '/login?callbackUrl=/survey-lab',
-      '· surveyadmin / ' + password,
+      '· ' + labUsernames.admin + ' / ' + labPassword,
     );
     process.once('SIGINT', () => child.kill('SIGINT'));
     process.once('SIGTERM', () => child.kill('SIGTERM'));

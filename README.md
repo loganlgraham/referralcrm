@@ -334,15 +334,17 @@ Uses `jest.api.config.ts` with `NODE_ENV=test`.
 
 ### E2E Tests
 
-Uses Playwright (`playwright.config.ts`). On startup, the config loads **`.env.test.local`** if it exists. Copy `.env.test.example` to `.env.test.local` and fill in logins for admin, AHA agent, OOS agent, and MC.
+GitHub Actions runs Playwright in Chromium on pushes and pull requests targeting `main` or `master`. You can also select **Actions → Playwright Tests → Run workflow**. Each run starts the [survey lab](docs/survey-lab.md) with a disposable MongoDB database, sample referrals, and four local logins. Test emails stay in the lab. The workflow needs no repository secrets and fails if tests are skipped.
 
-If nothing is already listening on the base URL, Playwright starts Next.js (`next dev`). If `pnpm dev` / `npm run dev` is already running, it reuses that server.
+To run the same suite locally, use a clean checkout without Next.js environment files or another Next.js process in the same directory. Playwright starts and stops the lab on `127.0.0.1:4323`.
 
 ```bash
-pnpm test:e2e
+npm ci
+npx playwright install chromium
+npm run test:e2e:lab
 ```
 
-Base URL defaults to `http://localhost:3000`, or `PLAYWRIGHT_BASE_URL` when set. Tests for a role are skipped until that role’s identifier and password are set. CI runs only when `PLAYWRIGHT_BASE_URL` plus admin login secrets are configured.
+For a separately managed test site, copy `.env.test.example` to `.env.test.local` and use `npm run test:e2e`. Set `PLAYWRIGHT_BASE_URL` and the test logins for each role. This mode skips missing roles and defaults to `http://localhost:3000`.
 
 ## API Overview
 
@@ -423,7 +425,8 @@ Authorization: Bearer <CRON_SECRET>
 
 ### E2E tests fail to connect
 
-- Confirm `.env.test.local` exists (copy from `.env.test.example`) and `PLAYWRIGHT_BASE_URL` matches the running app, default `http://localhost:3000`.
+- For the isolated suite, confirm port 4323 is free and the runner can download Chromium and MongoDB. The workflow publishes test counts and the Playwright HTML report.
+- For manually configured tests only, confirm `.env.test.local` exists (copy from `.env.test.example`) and `PLAYWRIGHT_BASE_URL` matches the running app, default `http://localhost:3000`.
 - Fill in `E2E_*_IDENTIFIER` / `E2E_*_PASSWORD` for each role you want to cover. Missing roles are skipped.
 - Playwright will start Next.js if nothing is already listening on that URL.
 

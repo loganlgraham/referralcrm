@@ -3,12 +3,17 @@ import { join } from 'path';
 import { config as loadEnv } from 'dotenv';
 import { defineConfig, devices } from '@playwright/test';
 
+const useLab = process.env.PLAYWRIGHT_USE_LAB === '1';
 const testEnvPath = join(process.cwd(), '.env.test.local');
-if (existsSync(testEnvPath)) {
+if (!useLab && existsSync(testEnvPath)) {
   loadEnv({ path: testEnvPath });
 }
 
-const baseURL = process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
+// Isolated runs always use a new local instance, regardless of developer settings.
+const labPort = '4323';
+const baseURL = useLab
+  ? `http://127.0.0.1:${labPort}`
+  : process.env.PLAYWRIGHT_BASE_URL || 'http://localhost:3000';
 
 function isLocalBaseUrl(url: string): boolean {
   try {
@@ -40,9 +45,12 @@ export default defineConfig({
     timeout: 10 * 1000
   },
   fullyParallel: true,
+  workers: useLab ? 1 : undefined,
   forbidOnly: Boolean(process.env.CI),
   retries: process.env.CI ? 2 : 0,
-  reporter: process.env.CI ? [['list'], ['html', { open: 'never' }]] : 'list',
+  reporter: process.env.CI
+    ? [['list'], ['html', { open: 'never' }], ['json', { outputFile: 'test-results/browser-results.json' }]]
+    : 'list',
   use: {
     baseURL,
     trace: 'on-first-retry'
@@ -53,12 +61,21 @@ export default defineConfig({
       use: { ...devices['Desktop Chrome'] }
     }
   ],
-  webServer: localServer
+  webServer: useLab
     ? {
-        command: `npx next dev --port ${localDevPort(baseURL)}`,
-        url: baseURL,
-        reuseExistingServer: !process.env.CI,
-        timeout: 120 * 1000
+        command: 'npm run survey:lab',
+        env: { SURVEY_LAB_PORT: labPort },
+        url: `${baseURL}/login`,
+        reuseExistingServer: false,
+        timeout: 180_000,
+        gracefulShutdown: { signal: 'SIGTERM', timeout: 10_000 }
       }
-    : undefined
+    : localServer
+      ? {
+          command: `npx next dev --port ${localDevPort(baseURL)}`,
+          url: baseURL,
+          reuseExistingServer: !process.env.CI,
+          timeout: 120 * 1000
+        }
+      : undefined
 });

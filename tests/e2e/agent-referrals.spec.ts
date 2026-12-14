@@ -2,6 +2,8 @@ import { expect, test, type Locator, type Page } from '@playwright/test';
 
 import { loginAs } from './auth';
 
+const useLab = process.env.PLAYWRIGHT_USE_LAB === '1';
+
 function filterButton(page: Page, label: string) {
   return page.getByRole('button', { name: new RegExp(`^${label}`) });
 }
@@ -10,6 +12,7 @@ async function waitForAgentReferralsPage(page: Page) {
   await expect(
     page.getByRole('heading', { name: 'My referrals' }).or(page.getByText('No referrals yet'))
   ).toBeVisible();
+  if (useLab) await expect(page.getByRole('heading', { name: 'My referrals' })).toBeVisible();
 }
 
 async function isPageLevelEmpty(page: Page) {
@@ -21,12 +24,14 @@ async function showRowsIfNeeded(page: Page) {
   const needsUpdateEmpty = page.getByText('Nothing needs you right now');
   if (await needsUpdateEmpty.isVisible()) {
     await filterButton(page, 'All').click();
+    await expect(filterButton(page, 'All')).toHaveAttribute('aria-pressed', 'true');
   }
 }
 
 async function firstReferralRow(page: Page): Promise<Locator | null> {
   await showRowsIfNeeded(page);
   const addNote = page.getByRole('button', { name: 'Add note' }).first();
+  if (useLab) await expect(addNote).toBeVisible();
   if (!(await addNote.isVisible())) {
     return null;
   }

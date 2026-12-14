@@ -14,6 +14,7 @@
     "test:unit": "jest --config jest.config.ts",
     "test:api": "cross-env NODE_ENV=test TZ=America/Denver jest --config jest.api.config.ts",
     "test:e2e": "playwright test",
+    "test:e2e:lab": "cross-env PLAYWRIGHT_USE_LAB=1 playwright test",
     "fixture:paired-fub": "tsx scripts/paired-fub-fixture-launcher.ts",
     "survey:lab": "tsx scripts/survey-lab.ts",
     "seed": "tsx scripts/seed.ts",

@@ -1,4 +1,5 @@
 import { expect, test, type Page } from '@playwright/test';
+import { labPassword, labUsernames } from '../../scripts/survey-lab-accounts';
 
 export type E2ERole = 'admin' | 'aha-agent' | 'oos-agent' | 'mc';
 
@@ -42,6 +43,9 @@ function roleAuthConfig(role: E2ERole): RoleAuthConfig {
 }
 
 export function requireRole(role: E2ERole): { identifier: string; password: string } {
+  if (process.env.PLAYWRIGHT_USE_LAB === '1') {
+    return { identifier: labUsernames[role], password: labPassword };
+  }
   const config = roleAuthConfig(role);
   const identifier = process.env[config.identifierKey]?.trim();
   const password = process.env[config.passwordKey]?.trim();
