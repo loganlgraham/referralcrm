@@ -1,6 +1,6 @@
 'use client';
 
-import { ChangeEvent, useCallback, useMemo, useRef, useState } from 'react';
+import { ChangeEvent, useCallback, useMemo, useState } from 'react';
 
 export interface NumberInputHandlers<K extends string> {
   /** Change handler that parses the typed value and reports it as a number. */
@@ -22,18 +22,15 @@ export function useNumberInputs<K extends string>(
 ): NumberInputHandlers<K> {
   const [rawInputs, setRawInputs] = useState<Record<string, string>>({});
 
-  const onValueChangeRef = useRef(onValueChange);
-  onValueChangeRef.current = onValueChange;
-
   const onChange = useCallback(
     (key: K) => (event: ChangeEvent<HTMLInputElement>) => {
       const rawValue = event.target.value;
       setRawInputs((prev) => ({ ...prev, [key]: rawValue }));
 
       const parsed = Number.parseFloat(rawValue.replace(/,/g, ''));
-      onValueChangeRef.current(key, Number.isNaN(parsed) ? 0 : parsed);
+      onValueChange(key, Number.isNaN(parsed) ? 0 : parsed);
     },
-    []
+    [onValueChange]
   );
 
   const onBlur = useCallback(

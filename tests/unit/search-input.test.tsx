@@ -25,11 +25,7 @@ describe('SearchInput', () => {
   });
 
   it('updates typing immediately and submits only after a pause without rerendering the table', () => {
-    let tableRenders = 0;
-    function Table() {
-      tableRenders += 1;
-      return <SearchInput aria-label="Search" />;
-    }
+    const Table = jest.fn(() => <SearchInput aria-label="Search" />);
     render(<Table />);
     const input = screen.getByRole('textbox');
 
@@ -40,7 +36,7 @@ describe('SearchInput', () => {
     fireEvent.change(input, { target: { value: 'jordan' } });
 
     expect(input).toHaveValue('jordan');
-    expect(tableRenders).toBe(1);
+    expect(Table).toHaveBeenCalledTimes(1);
     expect(mockRouter.replace).not.toHaveBeenCalled();
     advance(299);
     expect(mockRouter.replace).not.toHaveBeenCalled();

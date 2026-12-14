@@ -17,6 +17,14 @@ const eslintConfig = [
   {
     ignores: [
       ".next/**",
+      ".next-buildcheck/**",
+      ".vercel/**",
+      ".tmp/**",
+      "coverage/**",
+      "playwright-report/**",
+      "test-results/**",
+      // Generated runtime bundled with the static design handoff.
+      "docs/design_handoff_agent_referrals/support.js",
       "out/**",
       "build/**",
       "next-env.d.ts",

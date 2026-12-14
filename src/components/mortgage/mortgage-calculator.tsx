@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from 'react';
 import { ClipboardIcon, PlusIcon, RotateCcwIcon, Share2Icon } from 'lucide-react';
 import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
@@ -75,13 +75,37 @@ function toStoredScenario(scenario: Scenario): StoredScenario {
   return { id: scenario.id, name: scenario.name, inputs: scenario.inputs };
 }
 
+function readInitialCalculatorState() {
+  const params = new URLSearchParams(window.location.search);
+  const tab = params.get('tab');
+  const linkInputs = parseInputsFromParams(params);
+  const stored = loadCalculatorState();
+  // A shared scenario takes priority over the inputs last saved on this device.
+  const restored = Object.keys(linkInputs).length > 0 ? linkInputs : stored.inputs;
+  return {
+    inputs: { ...defaultInputs, ...restored },
+    activeTab: isTabType(tab) ? tab : null,
+    scenarios: stored.scenarios.map((scenario) =>
+      createScenario(scenario.id, scenario.name, { ...defaultInputs, ...scenario.inputs })
+    ),
+  };
+}
+
+// Browser state is a one-time seed. Later edits and tab changes belong to the form.
+const noopSubscribe = () => () => {};
+
 export function MortgageCalculator() {
-  const [inputs, setInputs] = useState<MortgageInputs>(defaultInputs);
-  const [activeTab, setActiveTab] = useState<CalculatorTabId>('calculator');
-  const [scenarios, setScenarios] = useState<Scenario[]>([]);
-  // Storage is read after mount to keep the server and client markup identical,
-  // so saving has to wait until that read has happened.
-  const [hasRestoredState, setHasRestoredState] = useState(false);
+  const inBrowser = useSyncExternalStore(noopSubscribe, () => true, () => false);
+  // Hydrate the server defaults first, then initialize both tabs together with
+  // the restored loan program so saved borrower limits survive the first render.
+  return <CalculatorSession key={inBrowser ? 'browser' : 'server'} inBrowser={inBrowser} />;
+}
+
+function CalculatorSession({ inBrowser }: { inBrowser: boolean }) {
+  const [initial] = useState(() => inBrowser ? readInitialCalculatorState() : null);
+  const [inputs, setInputs] = useState<MortgageInputs>(initial?.inputs ?? defaultInputs);
+  const [activeTab, setActiveTab] = useState<CalculatorTabId>(initial?.activeTab ?? 'calculator');
+  const [scenarios, setScenarios] = useState<Scenario[]>(initial?.scenarios ?? []);
   // Bumped on reset to remount the Affordability panel back to its defaults.
   const [affordabilityInstance, setAffordabilityInstance] = useState(0);
   const affordabilityActions = useRef<AffordabilityActions | null>(null);
@@ -233,39 +257,13 @@ export function MortgageCalculator() {
   );
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const linkInputs = parseInputsFromParams(params);
-    const stored = loadCalculatorState();
-
-    // A share link describes one specific scenario, so it wins over whatever
-    // was last left on this device.
-    const restored = Object.keys(linkInputs).length > 0 ? linkInputs : stored.inputs;
-    if (Object.keys(restored).length > 0) {
-      setInputs((prev) => ({ ...prev, ...restored }));
-    }
-
-    if (stored.scenarios.length > 0) {
-      setScenarios(
-        stored.scenarios.map((scenario) =>
-          createScenario(scenario.id, scenario.name, { ...defaultInputs, ...scenario.inputs })
-        )
-      );
-    }
-
-    const tab = params.get('tab');
-    if (isTabType(tab)) setActiveTab(tab);
-
-    setHasRestoredState(true);
-  }, []);
-
-  useEffect(() => {
-    if (!hasRestoredState) return undefined;
+    if (!inBrowser) return undefined;
 
     const timer = setTimeout(() => {
       saveCalculatorState({ inputs, scenarios: scenarios.map(toStoredScenario) });
     }, SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [hasRestoredState, inputs, scenarios]);
+  }, [inBrowser, inputs, scenarios]);
 
   const tabs: CalculatorTabDefinition[] = [
     { id: 'calculator', label: 'Calculator' },
@@ -357,6 +355,7 @@ export function MortgageCalculator() {
       <TabPanel id="affordability" hidden={activeTab !== 'affordability'}>
         <AffordabilityCalculator
           key={affordabilityInstance}
+          inBrowser={inBrowser}
           loanInputs={inputs}
           onLoanInputsChange={handleInputsPatch}
           onUseResults={handleUseAffordabilityResults}

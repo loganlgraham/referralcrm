@@ -637,18 +637,48 @@ function NoteComposer({
   );
 }
 
-function AgentBothStatusCell({ row }: { row: ReferralRow }) {
+function AgentStatusCell({ row }: { row: ReferralRow }) {
   const assignedSide = row.viewerAssignedSide ?? 'buy';
+  if (row.clientType === 'Both') {
+    const assignedStatus = (assignedSide === 'sell' ? row.sellStatus : row.buyStatus) ?? row.status;
+    // Reset the editor when its saved status changes, but keep edits during unrelated row updates.
+    return (
+      <AgentBothStatusCell
+        key={`${row._id}:${assignedSide}:${assignedStatus}`}
+        row={row}
+        assignedSide={assignedSide}
+        initialStatus={assignedStatus}
+      />
+    );
+  }
+  return (
+    <StatusSelect
+      key={row._id}
+      referralId={row._id}
+      value={row.status}
+      dealStatusLabel={row.dealStatusLabel ?? null}
+      side={row.viewerAssignedSide ?? undefined}
+      defaultSide={assignedSide}
+      roleMode="agent"
+      borrowerName={row.borrowerName}
+      isAgentOrigin={row.origin === 'agent'}
+    />
+  );
+}
+
+function AgentBothStatusCell({
+  row,
+  assignedSide,
+  initialStatus,
+}: {
+  row: ReferralRow;
+  assignedSide: 'buy' | 'sell';
+  initialStatus: ReferralStatus;
+}) {
   const isAgentOrigin = row.origin === 'agent';
-  const [buyStatus, setBuyStatus] = useState<ReferralStatus>(row.buyStatus ?? row.status);
-  const [sellStatus, setSellStatus] = useState<ReferralStatus>(row.sellStatus ?? row.status);
-
-  useEffect(() => {
-    setBuyStatus(row.buyStatus ?? row.status);
-    setSellStatus(row.sellStatus ?? row.status);
-  }, [row.buyStatus, row.sellStatus, row.status, row._id]);
-
-  const assignedStatus = assignedSide === 'sell' ? sellStatus : buyStatus;
+  const [assignedStatus, setAssignedStatus] = useState(initialStatus);
+  const buyStatus = assignedSide === 'buy' ? assignedStatus : row.buyStatus ?? row.status;
+  const sellStatus = assignedSide === 'sell' ? assignedStatus : row.sellStatus ?? row.status;
 
   return (
     <div className="space-y-2">
@@ -667,13 +697,7 @@ function AgentBothStatusCell({ row }: { row: ReferralRow }) {
           roleMode="agent"
           borrowerName={row.borrowerName}
           isAgentOrigin={isAgentOrigin}
-          onStatusResolved={(nextStatus) => {
-            if (assignedSide === 'sell') {
-              setSellStatus(nextStatus);
-              return;
-            }
-            setBuyStatus(nextStatus);
-          }}
+          onStatusResolved={setAssignedStatus}
         />
       </div>
     </div>
@@ -749,21 +773,25 @@ function SortButton({
   );
 }
 
-const sortableHeader = (
-  label: string, 
+function sortableHeader(
+  label: string,
   sortKey: string,
   currentSortBy: string | null,
   currentSortDirection: 'asc' | 'desc' | null,
   onSortChange: (sortBy: string, sortDirection: 'asc' | 'desc') => void
-): ((props: { column: any }) => ReactNode) => () => (
-  <SortButton 
-    sortKey={sortKey} 
-    label={label}
-    currentSortBy={currentSortBy}
-    currentSortDirection={currentSortDirection}
-    onSortChange={onSortChange}
-  />
-);
+) {
+  return function SortableHeader() {
+    return (
+      <SortButton
+        sortKey={sortKey}
+        label={label}
+        currentSortBy={currentSortBy}
+        currentSortDirection={currentSortDirection}
+        onSortChange={onSortChange}
+      />
+    );
+  };
+}
 
 function buildColumns(
   mode: TableMode,
@@ -955,24 +983,7 @@ function buildColumns(
       {
         header: sortableHeader('Status', 'status', currentSortBy, currentSortDirection, onSortChange),
         accessorKey: 'status',
-        cell: ({ row }) => {
-          if (row.original.clientType === 'Both') {
-            return <AgentBothStatusCell row={row.original} />;
-          }
-
-          return (
-            <StatusSelect
-              referralId={row.original._id}
-              value={row.original.status}
-              dealStatusLabel={row.original.dealStatusLabel ?? null}
-              side={row.original.viewerAssignedSide ?? undefined}
-              defaultSide={row.original.viewerAssignedSide === 'sell' ? 'sell' : 'buy'}
-              roleMode="agent"
-              borrowerName={row.original.borrowerName}
-              isAgentOrigin={row.original.origin === 'agent'}
-            />
-          );
-        },
+        cell: ({ row }) => <AgentStatusCell row={row.original} />,
       },
       {
         header: 'Notes',
@@ -1160,20 +1171,7 @@ function ReferralMobileStack({
                     </div>
                   </div>
                   <div className={row.clientType === 'Both' ? '' : 'shrink-0'}>
-                    {row.clientType === 'Both' ? (
-                      <AgentBothStatusCell row={row} />
-                    ) : (
-                      <StatusSelect
-                        referralId={row._id}
-                        value={row.status}
-                        dealStatusLabel={row.dealStatusLabel ?? null}
-                        side={row.viewerAssignedSide ?? undefined}
-                        defaultSide={row.viewerAssignedSide === 'sell' ? 'sell' : 'buy'}
-                        roleMode="agent"
-                        borrowerName={row.borrowerName}
-                        isAgentOrigin={row.origin === 'agent'}
-                      />
-                    )}
+                    <AgentStatusCell row={row} />
                   </div>
                 </div>
               </div>

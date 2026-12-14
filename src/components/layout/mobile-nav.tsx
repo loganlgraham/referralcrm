@@ -20,7 +20,12 @@ type MobileNavProps = {
 
 export function MobileNav({ session }: MobileNavProps) {
   const pathname = usePathname();
-  const [open, setOpen] = useState(false);
+  const [openPath, setOpenPath] = useState<string | null>(null);
+  const open = openPath === pathname;
+  // Clear the old drawer so navigating back cannot reopen it.
+  if (openPath !== null && !open) {
+    setOpenPath(null);
+  }
   const role = session.user.role;
 
   useEffect(() => {
@@ -33,10 +38,6 @@ export function MobileNav({ session }: MobileNavProps) {
       document.body.style.overflow = prevOverflow;
     };
   }, [open]);
-
-  useEffect(() => {
-    setOpen(false);
-  }, [pathname]);
 
   const sections = navSections
     .map((section) => ({
@@ -64,7 +65,7 @@ export function MobileNav({ session }: MobileNavProps) {
             <NotificationBell session={session} inverted />
             <button
               type="button"
-              onClick={() => setOpen((prev) => !prev)}
+              onClick={() => setOpenPath(open ? null : pathname)}
               className="inline-flex items-center rounded-md border border-white/20 bg-white/5 p-2 text-white/70 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               aria-label={open ? 'Close navigation' : 'Open navigation'}
               aria-expanded={open}
@@ -84,7 +85,7 @@ export function MobileNav({ session }: MobileNavProps) {
         aria-hidden={!open}
       >
         <div
-          onClick={() => setOpen(false)}
+          onClick={() => setOpenPath(null)}
           className={cn(
             'absolute inset-0 bg-[hsl(var(--text))]/40 transition-opacity duration-200',
             open ? 'opacity-100' : 'opacity-0'
@@ -110,7 +111,7 @@ export function MobileNav({ session }: MobileNavProps) {
             </div>
             <button
               type="button"
-              onClick={() => setOpen(false)}
+              onClick={() => setOpenPath(null)}
               className="rounded-md p-2 text-white/50 transition hover:bg-white/10 hover:text-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-white/40"
               aria-label="Close navigation"
             >
@@ -120,7 +121,7 @@ export function MobileNav({ session }: MobileNavProps) {
 
           {role !== 'admin' && role !== 'mc' && (
             <div className="px-3 pt-4">
-              <IntroduceClientCta onNavigate={() => setOpen(false)} />
+              <IntroduceClientCta onNavigate={() => setOpenPath(null)} />
             </div>
           )}
 
@@ -141,7 +142,7 @@ export function MobileNav({ session }: MobileNavProps) {
                       <li key={item.href}>
                         <Link
                           href={item.href}
-                          onClick={() => setOpen(false)}
+                          onClick={() => setOpenPath(null)}
                           className={cn(
                             'relative flex items-center gap-2.5 rounded-lg px-3 py-2.5 text-sm font-medium no-underline transition',
                             active

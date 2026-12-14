@@ -1,4 +1,4 @@
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { ReferralTable } from '@/components/tables/referral-table';
 import { TERMINATED_REASON_OPTIONS } from '@/constants/deals';
 import { LOST_REASON_OPTIONS } from '@/constants/referrals';
@@ -6,6 +6,7 @@ import { confirmReferralTermination } from '@/components/referrals/terminate-con
 
 const mockReplace = jest.fn();
 const mockRefresh = jest.fn();
+const mockRouter = { replace: mockReplace, refresh: mockRefresh };
 const mockToastCustom = jest.fn();
 const mockToastError = jest.fn();
 const mockFetch = jest.fn();
@@ -14,7 +15,7 @@ const mockedConfirmReferralTermination = confirmReferralTermination as jest.Mock
 >;
 
 jest.mock('next/navigation', () => ({
-  useRouter: () => ({ replace: mockReplace, refresh: mockRefresh }),
+  useRouter: () => mockRouter,
   usePathname: () => '/referrals',
   useSearchParams: () => ({
     toString: () => '',
@@ -282,6 +283,49 @@ describe('ReferralTable agent status actions', () => {
     });
 
     expect(within(buyPill).getByText('Under Contract')).toBeInTheDocument();
+  });
+
+  it('preserves an in-flight sell edit across buy updates, then reconciles failures and refreshed rows', async () => {
+    const row = {
+      _id: 'ref-both-sell',
+      createdAt: '2026-01-01T12:00:00Z',
+      borrowerName: 'Both Borrower',
+      borrowerEmail: '',
+      borrowerPhone: '',
+      clientType: 'Both',
+      viewerAssignedSide: 'sell',
+      buyStatus: 'Active Lead',
+      sellStatus: 'New Lead',
+      lookingInZip: '80014',
+      loanFileNumber: 'L-both',
+      status: 'Active Lead',
+    } as const;
+    mockFetch.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ currentStatus: 'In Communication', error: 'Status changed' }),
+    });
+    const { rerender } = render(<ReferralTable mode="agent" data={[row]} />);
+    const select = screen.getByRole('combobox');
+    fireEvent.change(select, { target: { value: 'Paired' } });
+    expect(select).toBeDisabled();
+    expect(screen.getByText('Sell').parentElement).toHaveTextContent('Paired');
+
+    rerender(<ReferralTable mode="agent" data={[{ ...row, buyStatus: 'Under Contract' }]} />);
+    expect(screen.getByText('Buy').parentElement).toHaveTextContent('Under Contract');
+    expect(screen.getByText('Sell').parentElement).toHaveTextContent('Paired');
+    expect(screen.getByRole('combobox')).toBeDisabled();
+
+    await waitFor(() => expect(select).toBeEnabled());
+    expect(select).toHaveValue('In Communication');
+    expect(screen.getByText('Sell').parentElement).toHaveTextContent('In Communication');
+    expect(mockToastError).toHaveBeenCalledWith('Status changed');
+
+    await act(async () => {
+      rerender(<ReferralTable mode="agent" data={[{ ...row, sellStatus: 'Closed' }]} />);
+    });
+    expect(screen.getByRole('combobox')).toHaveValue('Closed');
+    expect(screen.getByText('Sell').parentElement).toHaveTextContent('Closed');
+    expect(screen.getByText('Buy').parentElement).toHaveTextContent('Active Lead');
   });
 
   it('opens still-shopping toast for terminated instead of a native prompt', async () => {

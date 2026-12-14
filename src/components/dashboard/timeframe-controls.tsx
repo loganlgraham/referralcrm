@@ -31,8 +31,6 @@ import { cn } from '@/lib/cn';
 import { buttonClasses } from '@/components/ui/button';
 import { DASHBOARD_TIME_ZONE } from '@/utils/dashboard-timezone';
 
-type SelectionPhase = 'start' | 'end';
-
 export type TimeframePreset =
   | 'day'
   | 'week'
@@ -242,25 +240,12 @@ export function TimeframeDropdown({
 }: TimeframeDropdownProps) {
   const dropdownRef = useRef<HTMLDivElement | null>(null);
   const [isOpen, setIsOpen] = useState(false);
-  const [visibleMonth, setVisibleMonth] = useState<Date>(() => startOfMonth(utcToZonedTime(new Date(), DASHBOARD_TIME_ZONE)));
-  const [selectionPhase, setSelectionPhase] = useState<SelectionPhase>('start');
-  const [rangeDraft, setRangeDraft] = useState<RangeDraft>({ start: null, end: null });
-
-  const closePicker = useCallback(() => {
-    setIsOpen(false);
-    setSelectionPhase('start');
-    setRangeDraft({ start: null, end: null });
-  }, []);
+  const closePicker = useCallback(() => setIsOpen(false), []);
 
   useEffect(() => {
     if (!isOpen) {
       return;
     }
-
-    const defaultMonth = customRange.start ? parseISO(customRange.start) : utcToZonedTime(new Date(), DASHBOARD_TIME_ZONE);
-    setVisibleMonth(startOfMonth(defaultMonth));
-    setSelectionPhase('start');
-    setRangeDraft({ start: null, end: null });
 
     const handleClickOutside = (event: MouseEvent) => {
       if (!dropdownRef.current) {
@@ -284,71 +269,12 @@ export function TimeframeDropdown({
       document.removeEventListener('mousedown', handleClickOutside);
       document.removeEventListener('keydown', handleKeyDown);
     };
-  }, [isOpen, customRange.start, closePicker]);
+  }, [isOpen, closePicker]);
 
   const handlePresetClick = (preset: TimeframePreset) => {
     onPresetSelect(preset);
     closePicker();
   };
-
-  const handleDayClick = (dateString: string) => {
-    if (dateString > maxDate) {
-      return;
-    }
-
-    if (selectionPhase === 'start') {
-      setRangeDraft({ start: dateString, end: dateString });
-      setSelectionPhase('end');
-      return;
-    }
-
-    const startValue = rangeDraft.start ?? dateString;
-    const sorted = normalizeRange(startValue, dateString);
-    onCustomRangeSelect({ start: sorted.start ?? dateString, end: sorted.end ?? dateString });
-    closePicker();
-  };
-
-  const handleDayHover = (dateString: string) => {
-    if (selectionPhase === 'end' && rangeDraft.start && dateString <= maxDate) {
-      setRangeDraft((prev) => ({ ...prev, end: dateString }));
-    }
-  };
-
-  const displayedRange = useMemo(() => {
-    if (selectionPhase === 'end' && rangeDraft.start) {
-      const endValue = rangeDraft.end ?? rangeDraft.start;
-      return normalizeRange(rangeDraft.start, endValue);
-    }
-    return normalizeRange(customRange.start, customRange.end);
-  }, [selectionPhase, rangeDraft, customRange.start, customRange.end]);
-
-  const calendarStart = useMemo(() => {
-    return startOfWeek(startOfMonth(visibleMonth), { weekStartsOn: 0 });
-  }, [visibleMonth]);
-
-  const calendarEnd = useMemo(() => {
-    return endOfWeek(endOfMonth(visibleMonth), { weekStartsOn: 0 });
-  }, [visibleMonth]);
-
-  const days = useMemo(() => {
-    const result: Date[] = [];
-    for (let day = calendarStart; day <= calendarEnd; day = addDays(day, 1)) {
-      result.push(day);
-    }
-    return result;
-  }, [calendarStart, calendarEnd]);
-
-  const todayKey = getPresetRange('day').end;
-  const selectionPrompt =
-    selectionPhase === 'end'
-      ? rangeDraft.start
-        ? `Choose an end date (from ${formatDate(parseISO(rangeDraft.start), DISPLAY_RANGE_FORMAT)})`
-        : 'Choose an end date'
-      : null;
-
-  const latestVisibleDate =
-    displayedRange.end && displayedRange.end > maxDate ? displayedRange.end : maxDate;
-  const canGoNextMonth = formatDateInput(startOfMonth(addMonths(visibleMonth, 1))) <= latestVisibleDate;
 
   return (
     <div ref={dropdownRef} className="relative inline-flex">
@@ -375,104 +301,15 @@ export function TimeframeDropdown({
           )}
         >
           <div className="flex flex-col gap-3 sm:flex-row sm:gap-4">
-            <div className="min-w-0 flex-1">
-              <div className="flex items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setVisibleMonth((prev) => addMonths(prev, -1))}
-                  aria-label="Previous month"
-                  className={buttonClasses({
-                    variant: 'ghost',
-                    size: 'icon',
-                    className: 'h-8 w-8 text-foreground-muted'
-                  })}
-                >
-                  <ChevronLeft aria-hidden className="h-4 w-4" />
-                </button>
-                <div className="text-sm font-semibold text-foreground">
-                  {formatDate(visibleMonth, 'MMMM yyyy')}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => setVisibleMonth((prev) => addMonths(prev, 1))}
-                  aria-label="Next month"
-                  className={buttonClasses({
-                    variant: 'ghost',
-                    size: 'icon',
-                    className: 'h-8 w-8 text-foreground-muted disabled:opacity-30'
-                  })}
-                  disabled={!canGoNextMonth}
-                >
-                  <ChevronRight aria-hidden className="h-4 w-4" />
-                </button>
-              </div>
-
-              <div className="mt-2 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-[0.08em] text-foreground-subtle">
-                {WEEKDAY_LABELS.map((day) => (
-                  <div key={day} className="py-1">
-                    {day}
-                  </div>
-                ))}
-              </div>
-
-              <div className="grid grid-cols-7">
-                {days.map((day) => {
-                  const dateKey = formatDateInput(day);
-                  const isPastMax = dateKey > maxDate;
-                  const inRange = Boolean(
-                    displayedRange.start &&
-                      displayedRange.end &&
-                      dateKey >= displayedRange.start &&
-                      dateKey <= displayedRange.end
-                  );
-                  const isStart = displayedRange.start === dateKey;
-                  const isEnd = displayedRange.end === dateKey;
-                  const isSingleDay = isStart && isEnd;
-                  const rangeContinues = inRange && !isSingleDay;
-                  const isCurrentMonth = day.getMonth() === visibleMonth.getMonth();
-                  const isToday = dateKey === todayKey;
-                  const isEndpoint = isStart || isEnd;
-
-                  return (
-                    <div
-                      key={dateKey}
-                      className={cn(
-                        'flex h-8 items-center justify-center',
-                        rangeContinues && 'bg-primary-soft',
-                        isStart && rangeContinues && 'rounded-l-full',
-                        isEnd && rangeContinues && 'rounded-r-full'
-                      )}
-                    >
-                      <button
-                        type="button"
-                        onClick={() => handleDayClick(dateKey)}
-                        onMouseEnter={() => handleDayHover(dateKey)}
-                        disabled={isPastMax}
-                        className={cn(
-                          'relative flex h-8 w-8 items-center justify-center rounded-full text-xs tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none',
-                          isEndpoint
-                            ? 'bg-primary font-medium text-white'
-                            : isPastMax
-                              ? 'text-foreground-subtle'
-                              : isCurrentMonth
-                                ? 'text-foreground-muted hover:bg-surface-muted'
-                                : 'text-foreground-subtle hover:bg-surface-muted',
-                          isToday &&
-                            !isEndpoint &&
-                            'font-semibold text-foreground after:absolute after:bottom-1 after:h-0.5 after:w-3 after:rounded-full after:bg-primary'
-                        )}
-                      >
-                        {formatDate(day, 'd')}
-                      </button>
-                    </div>
-                  );
-                })}
-              </div>
-
-              {selectionPrompt ? (
-                <p className="mt-2 text-xs text-foreground-subtle">{selectionPrompt}</p>
-              ) : null}
-            </div>
+            <TimeframeCalendar
+              key={customRange.start}
+              customRange={customRange}
+              maxDate={maxDate}
+              onCustomRangeSelect={(range) => {
+                onCustomRangeSelect(range);
+                closePicker();
+              }}
+            />
 
             <div className="sm:w-[8.75rem] sm:shrink-0 sm:border-l sm:border-border sm:pl-3">
               <PresetList
@@ -489,6 +326,171 @@ export function TimeframeDropdown({
             </div>
           </div>
         </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TimeframeCalendar({
+  customRange,
+  maxDate,
+  onCustomRangeSelect
+}: Pick<TimeframeDropdownProps, 'customRange' | 'maxDate' | 'onCustomRangeSelect'>) {
+  const [visibleMonth, setVisibleMonth] = useState(() =>
+    startOfMonth(customRange.start ? parseISO(customRange.start) : utcToZonedTime(new Date(), DASHBOARD_TIME_ZONE))
+  );
+  const [rangeDraft, setRangeDraft] = useState<RangeDraft>({ start: null, end: null });
+
+  const handleDayClick = (dateString: string) => {
+    if (dateString > maxDate) {
+      return;
+    }
+
+    if (!rangeDraft.start) {
+      setRangeDraft({ start: dateString, end: dateString });
+      return;
+    }
+
+    const sorted = normalizeRange(rangeDraft.start, dateString);
+    onCustomRangeSelect({ start: sorted.start ?? dateString, end: sorted.end ?? dateString });
+  };
+
+  const handleDayHover = (dateString: string) => {
+    if (rangeDraft.start && dateString <= maxDate) {
+      setRangeDraft((prev) => ({ ...prev, end: dateString }));
+    }
+  };
+
+  const displayedRange = useMemo(() => {
+    if (rangeDraft.start) {
+      const endValue = rangeDraft.end ?? rangeDraft.start;
+      return normalizeRange(rangeDraft.start, endValue);
+    }
+    return normalizeRange(customRange.start, customRange.end);
+  }, [rangeDraft, customRange.start, customRange.end]);
+
+  const calendarStart = useMemo(() => {
+    return startOfWeek(startOfMonth(visibleMonth), { weekStartsOn: 0 });
+  }, [visibleMonth]);
+
+  const calendarEnd = useMemo(() => {
+    return endOfWeek(endOfMonth(visibleMonth), { weekStartsOn: 0 });
+  }, [visibleMonth]);
+
+  const days = useMemo(() => {
+    const result: Date[] = [];
+    for (let day = calendarStart; day <= calendarEnd; day = addDays(day, 1)) {
+      result.push(day);
+    }
+    return result;
+  }, [calendarStart, calendarEnd]);
+
+  const todayKey = getPresetRange('day').end;
+  const selectionPrompt = rangeDraft.start
+    ? `Choose an end date (from ${formatDate(parseISO(rangeDraft.start), DISPLAY_RANGE_FORMAT)})`
+    : null;
+
+  const latestVisibleDate =
+    displayedRange.end && displayedRange.end > maxDate ? displayedRange.end : maxDate;
+  const canGoNextMonth = formatDateInput(startOfMonth(addMonths(visibleMonth, 1))) <= latestVisibleDate;
+
+  return (
+    <div className="min-w-0 flex-1">
+      <div className="flex items-center justify-between">
+        <button
+          type="button"
+          onClick={() => setVisibleMonth((prev) => addMonths(prev, -1))}
+          aria-label="Previous month"
+          className={buttonClasses({
+            variant: 'ghost',
+            size: 'icon',
+            className: 'h-8 w-8 text-foreground-muted'
+          })}
+        >
+          <ChevronLeft aria-hidden className="h-4 w-4" />
+        </button>
+        <div className="text-sm font-semibold text-foreground">
+          {formatDate(visibleMonth, 'MMMM yyyy')}
+        </div>
+        <button
+          type="button"
+          onClick={() => setVisibleMonth((prev) => addMonths(prev, 1))}
+          aria-label="Next month"
+          className={buttonClasses({
+            variant: 'ghost',
+            size: 'icon',
+            className: 'h-8 w-8 text-foreground-muted disabled:opacity-30'
+          })}
+          disabled={!canGoNextMonth}
+        >
+          <ChevronRight aria-hidden className="h-4 w-4" />
+        </button>
+      </div>
+
+      <div className="mt-2 grid grid-cols-7 text-center text-[10px] font-medium uppercase tracking-[0.08em] text-foreground-subtle">
+        {WEEKDAY_LABELS.map((day) => (
+          <div key={day} className="py-1">
+            {day}
+          </div>
+        ))}
+      </div>
+
+      <div className="grid grid-cols-7">
+        {days.map((day) => {
+          const dateKey = formatDateInput(day);
+          const isPastMax = dateKey > maxDate;
+          const inRange = Boolean(
+            displayedRange.start &&
+              displayedRange.end &&
+              dateKey >= displayedRange.start &&
+              dateKey <= displayedRange.end
+          );
+          const isStart = displayedRange.start === dateKey;
+          const isEnd = displayedRange.end === dateKey;
+          const isSingleDay = isStart && isEnd;
+          const rangeContinues = inRange && !isSingleDay;
+          const isCurrentMonth = day.getMonth() === visibleMonth.getMonth();
+          const isToday = dateKey === todayKey;
+          const isEndpoint = isStart || isEnd;
+
+          return (
+            <div
+              key={dateKey}
+              className={cn(
+                'flex h-8 items-center justify-center',
+                rangeContinues && 'bg-primary-soft',
+                isStart && rangeContinues && 'rounded-l-full',
+                isEnd && rangeContinues && 'rounded-r-full'
+              )}
+            >
+              <button
+                type="button"
+                onClick={() => handleDayClick(dateKey)}
+                onMouseEnter={() => handleDayHover(dateKey)}
+                disabled={isPastMax}
+                className={cn(
+                  'relative flex h-8 w-8 items-center justify-center rounded-full text-xs tabular-nums transition focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none',
+                  isEndpoint
+                    ? 'bg-primary font-medium text-white'
+                    : isPastMax
+                      ? 'text-foreground-subtle'
+                      : isCurrentMonth
+                        ? 'text-foreground-muted hover:bg-surface-muted'
+                        : 'text-foreground-subtle hover:bg-surface-muted',
+                  isToday &&
+                    !isEndpoint &&
+                    'font-semibold text-foreground after:absolute after:bottom-1 after:h-0.5 after:w-3 after:rounded-full after:bg-primary'
+                )}
+              >
+                {formatDate(day, 'd')}
+              </button>
+            </div>
+          );
+        })}
+      </div>
+
+      {selectionPrompt ? (
+        <p className="mt-2 text-xs text-foreground-subtle">{selectionPrompt}</p>
       ) : null}
     </div>
   );

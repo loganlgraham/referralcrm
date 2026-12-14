@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown } from 'lucide-react';
 import type { ReferralStatus } from '@/constants/referrals';
 import { cn } from '@/lib/cn';
@@ -57,7 +57,7 @@ export function StageTrack<T extends string>({
   const currentLabel = currentIsOutcome && outcomeLabel ? outcomeLabel : label(currentStatus);
 
   const [previewStep, setPreviewStep] = useState<T | null>(null);
-  const pointerTypeRef = useRef<string>('mouse');
+  const [pointerType, setPointerType] = useState('mouse');
 
   useEffect(() => {
     if (previewStep === null) return;
@@ -67,7 +67,7 @@ export function StageTrack<T extends string>({
 
   const handleStepClick = (step: T, blocked: boolean) => {
     // Touch has no hover, so the first tap reveals the step name and a second tap commits.
-    const isTouch = pointerTypeRef.current !== 'mouse';
+    const isTouch = pointerType !== 'mouse';
     if (blocked || (isTouch && previewStep !== step)) {
       setPreviewStep(step);
       return;
@@ -80,7 +80,7 @@ export function StageTrack<T extends string>({
   const previewHint =
     previewStep === null || previewIsCurrent || disabled
       ? null
-      : pointerTypeRef.current === 'mouse'
+      : pointerType === 'mouse'
         ? 'click to move here'
         : 'tap again to move here';
 
@@ -109,10 +109,13 @@ export function StageTrack<T extends string>({
                 <button
                   type="button"
                   onPointerDown={(event) => {
-                    pointerTypeRef.current = event.pointerType;
+                    setPointerType(event.pointerType);
                   }}
                   onPointerEnter={(event) => {
-                    if (event.pointerType === 'mouse') setPreviewStep(step);
+                    if (event.pointerType === 'mouse') {
+                      setPointerType('mouse');
+                      setPreviewStep(step);
+                    }
                   }}
                   onPointerLeave={(event) => {
                     if (event.pointerType === 'mouse') {

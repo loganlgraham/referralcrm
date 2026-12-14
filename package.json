@@ -9,7 +9,7 @@
     "dev": "next dev",
     "build": "next build",
     "start": "next start",
-    "lint": "next lint",
+    "lint": "eslint .",
     "test": "pnpm lint && pnpm test:unit",
     "test:unit": "jest --config jest.config.ts",
     "test:api": "cross-env NODE_ENV=test TZ=America/Denver jest --config jest.api.config.ts",

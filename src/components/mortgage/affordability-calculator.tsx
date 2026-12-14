@@ -13,13 +13,12 @@ import {
   getMortgageInsuranceLabel,
   getProgramGuidelines,
 } from '@/utils/affordability';
-import { LoanType, MortgageInputs, getLoanTypeInfo, isLoanType } from '@/utils/mortgage-calculations';
+import { LoanType, MortgageInputs, getLoanTypeInfo } from '@/utils/mortgage-calculations';
 import { AffordabilityResultCard } from './affordability-result-card';
 import { AffordabilityRatioMeters } from './affordability-ratio-meters';
 import { BuyingPowerLeversPanel } from './buying-power-levers';
 import {
   loadAffordabilityState,
-  loadCalculatorState,
   parseFiniteNumber,
   saveAffordabilityState,
 } from './calculator-state';
@@ -145,6 +144,52 @@ function sanitizeBorrowerState(value: unknown, fallback: BorrowerState): Borrowe
   };
 }
 
+function readInitialBorrowerState(loanType: LoanType): BorrowerState {
+  const next = defaultBorrowerState(loanType);
+
+  // A share link describes one borrower. Only restore the saved profile on a clean URL.
+  if (!window.location.search) return sanitizeBorrowerState(loadAffordabilityState(), next);
+
+  const params = new URLSearchParams(window.location.search);
+  const income = parseFiniteNumber(params.get('income'));
+  if (income !== null) {
+    next.incomeMode = 'monthly';
+    next.incomeValue = income;
+  }
+  const debts = parseFiniteNumber(params.get('debts'));
+  if (debts !== null) next.monthlyDebts = debts;
+  const downAmount = parseFiniteNumber(params.get('dpAmount'));
+  if (downAmount !== null) {
+    next.downPaymentMode = 'amount';
+    next.downPaymentAmount = downAmount;
+  }
+  const downPercent = parseFiniteNumber(params.get('dpPercent'));
+  if (downPercent !== null) {
+    next.downPaymentMode = 'percent';
+    next.downPaymentPercent = downPercent;
+  }
+  const cash = parseFiniteNumber(params.get('cash'));
+  if (cash !== null) {
+    next.useCashLimit = true;
+    next.cashOnHand = cash;
+  }
+  const closingCosts = parseFiniteNumber(params.get('cc'));
+  if (closingCosts !== null) next.closingCostPercent = closingCosts;
+  const budget = parseFiniteNumber(params.get('budget'));
+  if (budget !== null) {
+    next.useComfortBudget = true;
+    next.comfortBudget = budget;
+  }
+  const frontCap = parseFiniteNumber(params.get('feCap'));
+  if (frontCap !== null) next.frontEndCapPercent = frontCap;
+  const backCap = parseFiniteNumber(params.get('beCap'));
+  if (backCap !== null) next.backEndCapPercent = backCap;
+  const limit = parseFiniteNumber(params.get('limit'));
+  if (limit !== null) next.conformingLoanLimit = limit;
+
+  return next;
+}
+
 /** Copy and share are driven from the page header, which owns those buttons. */
 export interface AffordabilityActions {
   copySummary: () => void;
@@ -152,6 +197,7 @@ export interface AffordabilityActions {
 }
 
 interface AffordabilityCalculatorProps {
+  inBrowser: boolean;
   /** Loan terms shared with the Calculator tab, so both tabs describe one scenario. */
   loanInputs: MortgageInputs;
   onLoanInputsChange: (patch: Partial<MortgageInputs>) => void;
@@ -160,6 +206,7 @@ interface AffordabilityCalculatorProps {
 }
 
 export function AffordabilityCalculator({
+  inBrowser,
   loanInputs,
   onLoanInputsChange,
   onUseResults,
@@ -167,11 +214,10 @@ export function AffordabilityCalculator({
 }: AffordabilityCalculatorProps) {
   const loanType = loanInputs.loanType ?? 'conventional';
 
-  const [borrower, setBorrower] = useState<BorrowerState>(() => defaultBorrowerState(loanType));
+  const [borrower, setBorrower] = useState<BorrowerState>(() =>
+    inBrowser ? readInitialBorrowerState(loanType) : defaultBorrowerState(loanType)
+  );
   const [capsProgram, setCapsProgram] = useState<LoanType>(loanType);
-  // Storage is read after mount to keep the server and client markup identical,
-  // so saving has to wait until that read has happened.
-  const [hasRestoredState, setHasRestoredState] = useState(false);
 
   // Switching programs swaps in that program's qualifying limits.
   if (capsProgram !== loanType) {
@@ -185,83 +231,11 @@ export function AffordabilityCalculator({
   }
 
   useEffect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const hasLink = Array.from(params.keys()).length > 0;
-
-    // The program arrives from the Calculator tab's own restore pass, whether
-    // from the link or from storage. Claim it here so the caps land on that
-    // program's defaults before the render-time check would reset them, then
-    // let the link or the saved profile override those defaults.
-    const linkLoanType = params.get('type');
-    const incomingLoanType = isLoanType(linkLoanType)
-      ? linkLoanType
-      : loadCalculatorState().inputs.loanType ?? null;
-    if (incomingLoanType) setCapsProgram(incomingLoanType);
-
-    // A share link describes one specific borrower, so it replaces rather than
-    // merges with whatever profile was last left on this device.
-    const storedBorrower = hasLink ? null : loadAffordabilityState();
-
-    setBorrower((prev) => {
-      let next = { ...prev };
-
-      if (incomingLoanType) {
-        const guidelines = getProgramGuidelines(incomingLoanType);
-        next.frontEndCapPercent = guidelines.frontEndCapPercent;
-        next.backEndCapPercent = guidelines.backEndCapPercent;
-      }
-      if (storedBorrower) {
-        next = sanitizeBorrowerState(storedBorrower, next);
-      }
-
-      const income = parseFiniteNumber(params.get('income'));
-      if (income !== null) {
-        next.incomeMode = 'monthly';
-        next.incomeValue = income;
-      }
-      const debts = parseFiniteNumber(params.get('debts'));
-      if (debts !== null) next.monthlyDebts = debts;
-      const downAmount = parseFiniteNumber(params.get('dpAmount'));
-      if (downAmount !== null) {
-        next.downPaymentMode = 'amount';
-        next.downPaymentAmount = downAmount;
-      }
-      const downPercent = parseFiniteNumber(params.get('dpPercent'));
-      if (downPercent !== null) {
-        next.downPaymentMode = 'percent';
-        next.downPaymentPercent = downPercent;
-      }
-      const cash = parseFiniteNumber(params.get('cash'));
-      if (cash !== null) {
-        next.useCashLimit = true;
-        next.cashOnHand = cash;
-      }
-      const closingCosts = parseFiniteNumber(params.get('cc'));
-      if (closingCosts !== null) next.closingCostPercent = closingCosts;
-      const budget = parseFiniteNumber(params.get('budget'));
-      if (budget !== null) {
-        next.useComfortBudget = true;
-        next.comfortBudget = budget;
-      }
-      const frontCap = parseFiniteNumber(params.get('feCap'));
-      if (frontCap !== null) next.frontEndCapPercent = frontCap;
-      const backCap = parseFiniteNumber(params.get('beCap'));
-      if (backCap !== null) next.backEndCapPercent = backCap;
-      const limit = parseFiniteNumber(params.get('limit'));
-      if (limit !== null) next.conformingLoanLimit = limit;
-
-      return next;
-    });
-
-    setHasRestoredState(true);
-  }, []);
-
-  useEffect(() => {
-    if (!hasRestoredState) return undefined;
+    if (!inBrowser) return undefined;
 
     const timer = setTimeout(() => saveAffordabilityState(borrower), SAVE_DEBOUNCE_MS);
     return () => clearTimeout(timer);
-  }, [hasRestoredState, borrower]);
+  }, [inBrowser, borrower]);
 
   const handleBorrowerNumber = useCallback((key: BorrowerFieldKey, value: number) => {
     setBorrower((prev) => ({ ...prev, [key]: value }));

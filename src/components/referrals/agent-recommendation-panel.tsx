@@ -76,7 +76,7 @@ export function AgentRecommendationPanel({
     const timer = setTimeout(() => void fetchSuggestions(), REFRESH_DELAY_MS);
     return () => {
       clearTimeout(timer);
-      generation.current++;
+      generation.current += 1;
     };
   }, [expanded, fetchSuggestions]);
 
@@ -119,7 +119,7 @@ export function AgentRecommendationPanel({
     : `${railCardClasses} min-w-0 max-w-full`;
   const HeadingTag = embedded ? 'h3' : 'h2';
 
-  const useAgent = (entry: AgentRecommendation) => {
+  const selectAgent = (entry: AgentRecommendation) => {
     if (canPersistAssignment) {
       void persistAssignment(entry.agentId);
       return;
@@ -177,7 +177,7 @@ export function AgentRecommendationPanel({
                       className={buttonClasses({ variant: 'secondary', size: 'sm' })}
                       type="button"
                       disabled={assigning || (top.agentId === assignedAgentId && !reviewIntakeSuggestion)}
-                      onClick={() => useAgent(top)}
+                      onClick={() => selectAgent(top)}
                     >
                       {top.agentId === assignedAgentId && !reviewIntakeSuggestion ? 'Currently assigned' : `Use ${top.name}`}
                     </button>
@@ -205,7 +205,7 @@ export function AgentRecommendationPanel({
                               {entry.agentId === assignedAgentId && !reviewIntakeSuggestion ? (
                                 <p className="mt-2 text-xs text-foreground-muted">Currently assigned</p>
                               ) : (
-                                <button className={`${railTextButtonClasses} mt-2`} type="button" disabled={assigning} onClick={() => useAgent(entry)}>
+                                <button className={`${railTextButtonClasses} mt-2`} type="button" disabled={assigning} onClick={() => selectAgent(entry)}>
                                   {canPersistAssignment ? 'Assign this agent' : 'Preview this agent'}
                                 </button>
                               )}
