@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, useTransition } from
 import useSWR from 'swr';
 
 import { REFERRAL_STATUSES, REFERRAL_TIMELINE_OPTIONS } from '@/constants/referrals';
+import { parseSurveyStatus, surveyStatusOptions, type SurveyCoverage } from '@/lib/survey-status';
 import { fetcher } from '@/utils/fetcher';
 import { cn } from '@/lib/cn';
 import { SearchInput } from '@/components/ui/search-input';
@@ -20,6 +21,8 @@ interface DirectoryOption {
 
 interface FiltersProps {
   mode?: FilterMode;
+  showSurveys?: boolean;
+  surveyCoverage?: SurveyCoverage;
 }
 
 function StatusMultiSelect({
@@ -99,7 +102,7 @@ function StatusMultiSelect({
   );
 }
 
-export function Filters({ mode = 'admin' }: FiltersProps) {
+export function Filters({ mode = 'admin', showSurveys = false, surveyCoverage }: FiltersProps) {
   const router = useRouter();
   const searchParams = useSearchParams();
   const [isPending, startTransition] = useTransition();
@@ -153,20 +156,42 @@ export function Filters({ mode = 'admin' }: FiltersProps) {
   const lenderValue = searchParams.get('mc') ?? '';
   const ahaBucketValue = showAhaBucket ? searchParams.get('ahaBucket') ?? '' : '';
   const agentReferralValue = isAdminMode ? searchParams.get('agentReferrals') ?? '' : '';
+  const showSurveyStatus = isAdminMode && showSurveys;
+  const surveyValue = showSurveyStatus ? parseSurveyStatus(searchParams.get('surveyStatus')) : null;
   const timelineValue = searchParams.get('timeline') ?? '';
 
   return (
     <div className="space-y-4 rounded-card border border-border bg-surface-raised p-4 shadow-card">
-      <label className="flex flex-col gap-1.5">
-        <span className="text-eyebrow text-foreground-subtle">Search</span>
-        <SearchInput
-          type="text"
-          navigation="server"
-          onPendingChange={setIsSearching}
-          className="h-10"
-          placeholder="Name, email, phone, loan #"
-        />
-      </label>
+      <div className={showSurveyStatus ? 'grid gap-4 sm:grid-cols-[minmax(0,1fr)_15rem]' : undefined}>
+        <label className="flex min-w-0 flex-col gap-1.5">
+          <span className="text-eyebrow text-foreground-subtle">Search</span>
+          <SearchInput
+            type="text"
+            navigation="server"
+            onPendingChange={setIsSearching}
+            className="h-10"
+            placeholder="Name, email, phone, loan #"
+          />
+        </label>
+        {showSurveyStatus && (
+          <label className="flex flex-col gap-1.5">
+            <span className="text-eyebrow text-foreground-subtle">Survey status</span>
+            <select
+              value={surveyValue ?? ''}
+              onChange={(event) => handleChange('surveyStatus', event.target.value)}
+              className={cn(selectFieldClasses, 'h-10')}
+              disabled={filtersDisabled}
+            >
+              <option value="">All referrals</option>
+              {surveyStatusOptions.map(({ value, label }) => (
+                <option key={value} value={value}>
+                  {label}{surveyCoverage ? ' (' + surveyCoverage[value].toLocaleString('en-US') + ')' : ''}
+                </option>
+              ))}
+            </select>
+          </label>
+        )}
+      </div>
       <div
         className={
           isAgentMode
@@ -268,6 +293,21 @@ export function Filters({ mode = 'admin' }: FiltersProps) {
           </select>
         </label>
       </div>
+      {surveyValue && surveyCoverage && (
+        <div className="flex flex-wrap items-center gap-x-3 gap-y-1 border-t border-border pt-3 text-sm text-foreground-muted">
+          <strong className="text-foreground">
+            Survey coverage{' '}
+            {surveyCoverage.eligible
+              ? (surveyCoverage.sent / surveyCoverage.eligible).toLocaleString('en-US', { style: 'percent', maximumFractionDigits: 1 })
+              : '—'}
+          </strong>
+          <span>
+            At least one invitation sent for {surveyCoverage.sent.toLocaleString('en-US')} of{' '}
+            {surveyCoverage.eligible.toLocaleString('en-US')} eligible transactions across all survey statuses.
+          </span>
+          {surveyCoverage.skipped > 0 && <span>{surveyCoverage.skipped.toLocaleString('en-US')} skipped.</span>}
+        </div>
+      )}
     </div>
   );
 }

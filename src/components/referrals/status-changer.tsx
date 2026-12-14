@@ -15,6 +15,7 @@ import { type TerminatedReason } from '@/constants/deals';
 import { cn } from '@/lib/cn';
 import { Button, buttonClasses } from '@/components/ui/button';
 import { selectFieldClasses } from '@/components/ui/field-group';
+import { confirmCloseStatusDate } from '@/components/referrals/status-date-confirmation-toast';
 import { confirmLostReason } from '@/components/referrals/lost-reason-confirmation-toast';
 import { confirmReferralTermination } from '@/components/referrals/terminate-confirmation-toast';
 import { StageTrack, isOutcomeStatus } from '@/components/referrals/stage-track';
@@ -39,6 +40,7 @@ interface Props {
   /** Agent-created (agent→AFC) referrals use a narrower lost-reason list. */
   isAgentOrigin?: boolean;
   side?: 'buy' | 'sell';
+  closingDeal?: { closingDate?: string | null; usedAfc?: boolean };
   statusLabel?: string;
   /**
    * `chips` renders the pipeline as a single row of tappable pills instead of a `<select>`;
@@ -78,8 +80,6 @@ interface StatusSubmitExtras {
   terminateDeal?: boolean;
   closingDate?: string;
   usedAfc?: boolean;
-  sendClosedEmails?: boolean;
-  sendAgentNpsEmail?: boolean;
 }
 
 export function StatusChanger({
@@ -89,6 +89,7 @@ export function StatusChanger({
   includeTerminalStatuses = false,
   isAgentOrigin = false,
   side,
+  closingDeal,
   statusLabel = 'Pipeline Status',
   mode = 'select',
   daysInStatus,
@@ -143,7 +144,6 @@ export function StatusChanger({
     nextStatus: ReferralStatus,
     previousStatus: ReferralStatus,
     extra: StatusSubmitExtras = {},
-    showSuccessToast = true,
   ): Promise<boolean> => {
     const { terminatedReason, lostReason, ...passthrough } = extra;
     setLoading(true);
@@ -184,7 +184,7 @@ export function StatusChanger({
         onFubChanged?.();
         if (handoff.sent) toast.success(handoff.message);
         else toast.warning(handoff.message);
-      } else if (showSuccessToast) {
+      } else if (nextStatus !== 'Closed') {
         toast.success('Referral status updated');
       }
       return true;
@@ -359,6 +359,14 @@ export function StatusChanger({
       onStatusChanged?.('Under Contract', { previousStatus: persistedStatus });
       router.refresh();
       toast.success('Deal saved and referral moved to Under Contract');
+      return;
+    }
+
+    if (nextStatus === 'Closed' && closingDeal) {
+      setPrompting(true);
+      const details = await confirmCloseStatusDate({ ...closingDeal, side });
+      setPrompting(false);
+      if (details) await submitStatus('Closed', persistedStatus, details);
       return;
     }
 

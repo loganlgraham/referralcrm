@@ -12,6 +12,7 @@ import { PageHeader } from '@/components/ui/page-header';
 import { EmptyState } from '@/components/ui/empty-state';
 import { buttonClasses } from '@/components/ui/button';
 import { AgentReferralList } from '@/components/referrals/agent-referral-list';
+import { parseSurveyStatus } from '@/lib/survey-status';
 import { parseNetworkList } from '@/utils/network-filter';
 
 export const metadata: Metadata = {
@@ -39,7 +40,9 @@ export default async function ReferralsPage({
   const sortBy = searchParams.sortBy?.toString() ?? null;
   const sortDirection = (searchParams.sortDirection?.toString() as 'asc' | 'desc' | undefined) ?? null;
 
+  const surveyStatus = role === 'admin' ? parseSurveyStatus(searchParams.surveyStatus?.toString()) : null;
   const data = await getReferrals({
+    surveyStatus,
     session,
     page: Number(searchParams.page || 1),
     pageSize,
@@ -108,7 +111,7 @@ export default async function ReferralsPage({
           ) : null
         }
       />
-      <Filters mode={tableMode} />
+      <Filters mode={tableMode} showSurveys={role === 'admin'} surveyCoverage={data.surveyCoverage} />
       {hasReferrals ? (
         <div className="space-y-4">
           {tableMode === 'mc' && <ReferralSummary summary={summary} mode="mc" />}
@@ -126,6 +129,12 @@ export default async function ReferralsPage({
             itemLabel="referrals"
           />
         </div>
+      ) : surveyStatus ? (
+        <EmptyState
+          icon={<Send className="h-4 w-4" aria-hidden />}
+          title="No matching referrals"
+          description="Try another survey status or adjust the other filters."
+        />
       ) : (
         <EmptyState
           icon={<Send className="h-4 w-4" aria-hidden />}

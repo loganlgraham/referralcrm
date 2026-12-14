@@ -15,6 +15,7 @@ import {
   LineChart,
   ListFilter,
   LogOut,
+  MessageSquare,
   Search,
   Settings,
   UserCircle,
@@ -47,6 +48,7 @@ export const navSections: NavSection[] = [
     label: 'Work',
     items: [
       { href: '/dashboard', label: 'Dashboard', icon: LayoutDashboard, roles: ['admin'] },
+      { href: '/feedback', label: 'Feedback & Insights', icon: MessageSquare, roles: ['admin'] },
       { href: '/referrals', label: 'Referrals', icon: ClipboardList, roles: ['admin', 'mc', 'agent'] },
       { href: '/deals', label: 'Deals', icon: BadgeDollarSign, roles: ['admin', 'agent'] },
       { href: '/admin/tasks', label: 'Admin Tasks', icon: ListFilter, roles: ['admin'] }

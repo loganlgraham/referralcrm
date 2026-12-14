@@ -17,6 +17,7 @@ export type EmailRenderInput = {
   bodyHtml: string;
   footerNote?: string;
   assetOrigin?: string;
+  showBrandHeader?: boolean;
 };
 
 const GUTTER = 28;
@@ -53,7 +54,7 @@ export function renderEmailHtml(input: EmailRenderInput): string {
     <tr>
       <td align="center" style="padding:32px 16px;">
         <table role="presentation" width="${EMAIL_WIDTH}" cellpadding="0" cellspacing="0" border="0" style="width:100%;max-width:${EMAIL_WIDTH}px;background-color:${EMAIL_COLORS.surface};border:1px solid ${EMAIL_COLORS.border};border-radius:${EMAIL_RADIUS.card};box-shadow:0 1px 2px rgba(15, 23, 42, 0.04), 0 8px 24px -12px rgba(15, 23, 42, 0.12);">
-          <tr>
+          ${input.showBrandHeader === false ? '' : `<tr>
             <td style="padding:24px ${GUTTER}px 20px ${GUTTER}px;">
               <table role="presentation" cellpadding="0" cellspacing="0" border="0">
                 <tr>
@@ -69,7 +70,7 @@ export function renderEmailHtml(input: EmailRenderInput): string {
           </tr>
           <tr>
             <td style="padding:0 ${GUTTER}px;">${hairline()}</td>
-          </tr>
+          </tr>`}
           <tr>
             <td style="padding:28px ${GUTTER}px 4px ${GUTTER}px;font-family:${EMAIL_FONT_STACK};font-size:14px;line-height:22px;color:${EMAIL_COLORS.foreground};">
               ${eyebrow}

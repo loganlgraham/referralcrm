@@ -103,10 +103,6 @@ jest.mock('@/lib/referral-links', () => ({
   getReferralAppBaseUrl: jest.fn(),
 }));
 
-jest.mock('@/lib/server/nps', () => ({
-  createNPSToken: jest.fn(),
-}));
-
 const mockedGetCurrentSession = getCurrentSession as jest.MockedFunction<typeof getCurrentSession>;
 const mockedConnectMongo = connectMongo as jest.MockedFunction<typeof connectMongo>;
 const mockedReferralFindById = Referral.findById as jest.Mock;
@@ -239,6 +235,33 @@ describe('Payments POST outside-agent handling', () => {
     });
   });
 
+  it.each([
+    ['closed', 'buy', true, true, true],
+    ['closed', 'buy', true, false, false],
+    ['closed', 'sell', true, true, null],
+    ['closed', 'buy', false, true, null],
+    ['closed', 'buy', true, undefined, null],
+    ['under_contract', 'buy', true, true, null],
+  ])('records final financing only on confirmed purchases (%s, %s, confirmed %s, AFC %s)', async (
+    status, side, usedAfcConfirmedAtClosing, usedAfc, expected,
+  ) => {
+    mockedReferralFindById.mockResolvedValue(makeReferralDoc());
+    const response = await postHandler(makeRequest({
+      referralId: '507f1f77bcf86cd799439011',
+      status,
+      side,
+      usedAfc,
+      usedAfcConfirmedAtClosing,
+      expectedAmountCents: 190000,
+      closingDate: '2026-04-15T06:00:00.000Z',
+    }));
+    expect(response.status).toBe(201);
+    expect(mockedPaymentCreate).toHaveBeenCalledWith(expect.objectContaining({ usedAfcAtClosing: expected }));
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith(
+      expect.objectContaining({ newlyClosed: status === 'closed' })
+    );
+  });
+
   it('reconciles closing tasks after saving a new deal and its referral', async () => {
     const referralDoc = makeReferralDoc();
     mockedReferralFindById.mockResolvedValue(referralDoc);
@@ -256,6 +279,7 @@ describe('Payments POST outside-agent handling', () => {
     expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
       referralId: 'ref123',
       paymentId: 'pay-1',
+      newlyClosed: false,
       actorId: 'user-1',
     });
     expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(

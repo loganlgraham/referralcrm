@@ -2,35 +2,25 @@ import { Types } from 'mongoose';
 
 import { closingTaskDueAt, isClosingTaskApplicable } from '@/lib/closing-task-schedule';
 import { AHA_UNDER_CONTRACT_RULES, CLOSING_TASK_RULES, UNDER_CONTRACT_RULES } from '@/lib/server/admin-task-rules';
+import { surveyOptions, type SurveyPayment, type SurveyReferral } from '@/lib/server/survey-options';
+import { SEND_SURVEYS_RULE } from '@/lib/server/survey-task';
 import { AdminTask, type AdminTaskLean } from '@/models/admin-task';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
 
-const CLOSING_RULE_KEYS = CLOSING_TASK_RULES.map((rule) => rule.ruleKey);
+const CLOSING_RULE_KEYS = [...CLOSING_TASK_RULES, SEND_SURVEYS_RULE].map((rule) => rule.ruleKey);
 const ACTIVE_DEAL_STATUSES = ['under_contract', 'past_inspection', 'past_appraisal', 'clear_to_close'];
 
-type AgentDesignation = { ahaDesignation?: string | null } | null;
-type ClosingReferral = {
+type ClosingReferral = SurveyReferral & {
   _id: Types.ObjectId;
-  origin?: string;
   createdAt: Date;
   deletedAt?: Date | null;
-  assignedAgent?: AgentDesignation;
-  buySideAgent?: AgentDesignation;
-  sellSideAgent?: AgentDesignation;
   sla?: { lastUnderContractAt?: Date | null } | null;
 };
-type ClosingDeal = {
+type ClosingDeal = SurveyPayment & {
   _id: Types.ObjectId;
-  status: string;
-  closingDate?: Date | null;
   underContractDate?: Date | null;
   createdAt: Date;
-  side?: string;
-  propertyAddress?: string | null;
-  agentId?: AgentDesignation;
-  usedAssignedAgent?: boolean | null;
-  agentAttribution?: string | null;
   expectedAmountCents?: number | null;
   receivedAmountCents?: number | null;
   referralFeeBasisPoints?: number | null;
@@ -86,23 +76,27 @@ async function dismissTask(task: AdminTaskLean, actorId: string, now: Date): Pro
 export async function reconcileClosingAdminTasks({
   referralId,
   paymentId,
+  newlyClosed = false,
   actorId = 'system',
 }: {
   referralId: string;
   paymentId?: string;
+  /** Set only by an actual close event, never a date edit or scheduled repair. */
+  newlyClosed?: boolean;
   actorId?: string;
 }): Promise<void> {
   const referral = await Referral.findById(referralId)
-    .select('_id origin createdAt deletedAt sla assignedAgent buySideAgent sellSideAgent')
+    .select('_id origin createdAt deletedAt sla assignedAgent buySideAgent sellSideAgent clientType lender surveySkips')
     .populate('assignedAgent', 'ahaDesignation')
     .populate('buySideAgent', 'ahaDesignation')
     .populate('sellSideAgent', 'ahaDesignation')
+    .populate('lender', '_id')
     .lean<ClosingReferral | null>();
   if (!referral) return;
 
   const [deals, tasks] = await Promise.all([
     Payment.find({ referralId: referral._id })
-      .select('_id status closingDate underContractDate createdAt side propertyAddress agentId usedAssignedAgent agentAttribution expectedAmountCents receivedAmountCents referralFeeBasisPoints')
+      .select('_id status closingDate underContractDate createdAt side propertyAddress agentId usedAssignedAgent agentAttribution usedAfc usedAfcAtClosing expectedAmountCents receivedAmountCents referralFeeBasisPoints')
       .populate('agentId', 'ahaDesignation')
       .sort({ createdAt: 1, _id: 1 })
       .lean<ClosingDeal[]>(),
@@ -145,12 +139,24 @@ export async function reconcileClosingAdminTasks({
     }
   }
 
+  const rulesByDeal = new Map(deals.map((deal) => {
+    const id = String(deal._id);
+    const rules = (usesAhaTemplate(deal, referral) ? AHA_UNDER_CONTRACT_RULES : UNDER_CONTRACT_RULES)
+      .filter((rule) => rule.closingOffsetDays !== undefined && isClosingTaskApplicable(rule, deal, referral.origin === 'agent'));
+    // Only a new closing can introduce a survey task. Keep it through the payment
+    // stages, and apply exactly the same exclusions as the Send surveys dialog.
+    const hasSurveyTask = tasks.some((task) => task.ruleKey === SEND_SURVEYS_RULE.ruleKey && String(task.paymentId) === id);
+    if (hasSurveyTask || (newlyClosed && paymentId === id)) {
+      const [option] = surveyOptions(referral, [deal], []);
+      if (option?.deal.outcome === 'closed' && !option.deal.skippedAt) rules.push(SEND_SURVEYS_RULE);
+    }
+    return [id, rules] as const;
+  }));
+
   for (const task of tasks) {
     if (task.status !== 'open' || !task.paymentId) continue;
-    const deal = deals.find((item) => String(item._id) === String(task.paymentId));
-    const rules = deal && usesAhaTemplate(deal, referral) ? AHA_UNDER_CONTRACT_RULES : UNDER_CONTRACT_RULES;
-    const rule = rules.find((item) => item.ruleKey === task.ruleKey && item.closingOffsetDays !== undefined);
-    if (referral.deletedAt || !deal || !rule || !isClosingTaskApplicable(rule, deal, referral.origin === 'agent')) {
+    const rules = rulesByDeal.get(String(task.paymentId));
+    if (referral.deletedAt || !rules?.some((rule) => rule.ruleKey === task.ruleKey)) {
       await dismissTask(task, actorId, now);
     }
   }
@@ -160,15 +166,16 @@ export async function reconcileClosingAdminTasks({
     // Do not manufacture new work for old closed deals on unrelated edits/backfills.
     if (!ACTIVE_DEAL_STATUSES.includes(deal.status) && String(deal._id) !== paymentId &&
       !tasks.some((task) => task.status === 'open' && String(task.paymentId) === String(deal._id))) continue;
-    const rules = (usesAhaTemplate(deal, referral) ? AHA_UNDER_CONTRACT_RULES : UNDER_CONTRACT_RULES)
-      .filter((rule) => rule.closingOffsetDays !== undefined);
+    const rules = rulesByDeal.get(String(deal._id)) ?? [];
     for (const rule of rules) {
-      if (!isClosingTaskApplicable(rule, deal, referral.origin === 'agent')) continue;
       const cycleKey = `deal-${deal._id}`;
       const existing = tasks.find((task) => task.ruleKey === rule.ruleKey && task.cycleKey === cycleKey);
       if (existing && existing.status !== 'open' && !existing.closingAutoDismissed) continue;
       if (existing?.status === 'completed') continue;
-      const dueAt = closingTaskDueAt(rule, deal.closingDate, contractEntry(deal, referral));
+      // Sending begins when the closing is recorded, even for a backdated close.
+      const dueAt = rule === SEND_SURVEYS_RULE
+        ? (existing?.status === 'open' && existing.dueAt) || closingTaskDueAt(rule, null, now)
+        : closingTaskDueAt(rule, deal.closingDate, contractEntry(deal, referral));
       const description = `${deal.side === 'sell' ? 'Sell' : 'Buy'} side${deal.propertyAddress ? ` · ${deal.propertyAddress}` : ''}`;
       if (existing) {
         if (existing.status === 'dismissed' || existing.dueAt?.getTime() !== dueAt.getTime() || !existing.description) {

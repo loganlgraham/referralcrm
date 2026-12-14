@@ -35,7 +35,7 @@ jest.mock('@/lib/mongoose', () => ({
 jest.mock('@/models/nps-token', () => ({
   NPSToken: {
     findOne: jest.fn(),
-    findByIdAndUpdate: jest.fn(),
+    findOneAndUpdate: jest.fn(),
   },
 }));
 
@@ -73,7 +73,7 @@ let postHandler: typeof import('@/app/api/nps/submit/route').POST;
 
 const mockedConnectMongo = connectMongo as jest.MockedFunction<typeof connectMongo>;
 const mockedNPSTokenFindOne = NPSToken.findOne as jest.Mock;
-const mockedNPSTokenFindByIdAndUpdate = NPSToken.findByIdAndUpdate as jest.Mock;
+const mockedNPSTokenFindOneAndUpdate = NPSToken.findOneAndUpdate as jest.Mock;
 const mockedLogReferralActivity = logReferralActivity as jest.MockedFunction<typeof logReferralActivity>;
 const mockedUpdateNPSScore = updateNPSScore as jest.MockedFunction<typeof updateNPSScore>;
 const mockedReferralFindById = Referral.findById as jest.Mock;
@@ -96,7 +96,7 @@ describe('POST /api/nps/submit', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockedConnectMongo.mockResolvedValue(undefined as any);
-    mockedNPSTokenFindByIdAndUpdate.mockResolvedValue({});
+    mockedNPSTokenFindOneAndUpdate.mockResolvedValue({});
     mockedUpdateNPSScore.mockResolvedValue(undefined);
     mockedReferralFindById.mockReturnValue({
       select: jest.fn().mockReturnValue({

@@ -314,34 +314,7 @@ function ExpandedPanel({
 
   return (
     <div className="grid grid-cols-[minmax(0,1fr)_300px] items-start gap-6 border-t border-border bg-surface-muted px-5 pb-[18px] pt-4">
-      <div>
-        <p className={cn(EYEBROW, 'mb-2')}>Where are they now?</p>
-        <div className="flex flex-wrap gap-1.5">
-          {getAgentStatusChoices(row.status).map((status) => {
-            const isCurrent = status === row.status;
-            const isQuiet = isQuietStatusChoice(status);
-            return (
-              <button
-                key={status}
-                type="button"
-                disabled={pending || isCurrent}
-                aria-current={isCurrent}
-                onClick={() => onApplyStatus(row, status)}
-                className={cn(
-                  buttonClasses({ variant: 'secondary', size: 'md' }),
-                  isCurrent
-                    ? 'bg-info-soft font-semibold text-info shadow-[inset_0_0_0_1px_hsl(var(--info)/0.25)] ring-0 hover:bg-info-soft'
-                    : isQuiet
-                      ? 'text-foreground-subtle'
-                      : undefined
-                )}
-              >
-                {getReferralStatusLabel(status)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <AgentStatusChoices row={row} pending={pending} onApplyStatus={onApplyStatus} />
 
       <form onSubmit={handleSubmit}>
         <p className={cn(EYEBROW, 'mb-2')}>Note</p>
@@ -359,6 +332,43 @@ function ExpandedPanel({
           </Button>
         </div>
       </form>
+    </div>
+  );
+}
+
+export function AgentStatusChoices({
+  row,
+  pending,
+  onApplyStatus
+}: Pick<AgentReferralRowProps, 'row' | 'pending' | 'onApplyStatus'>) {
+  return (
+    <div>
+      <p className={cn(EYEBROW, 'mb-2')}>Where are they now?</p>
+      <div className="flex flex-wrap gap-1.5">
+        {getAgentStatusChoices(row.status).map((status) => {
+          const isCurrent = status === row.status;
+          const isQuiet = isQuietStatusChoice(status);
+          return (
+            <button
+              key={status}
+              type="button"
+              disabled={pending || isCurrent}
+              aria-current={isCurrent}
+              onClick={() => onApplyStatus(row, status)}
+              className={cn(
+                buttonClasses({ variant: 'secondary', size: 'md' }),
+                isCurrent
+                  ? 'bg-info-soft font-semibold text-info shadow-[inset_0_0_0_1px_hsl(var(--info)/0.25)] ring-0 hover:bg-info-soft'
+                  : isQuiet
+                    ? 'text-foreground-subtle'
+                    : undefined
+              )}
+            >
+              {getReferralStatusLabel(status)}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

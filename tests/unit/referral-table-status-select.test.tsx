@@ -33,13 +33,6 @@ jest.mock('sonner', () => ({
   },
 }));
 
-jest.mock('@/components/referrals/status-date-confirmation-toast', () => ({
-  confirmCloseStatusDate: jest.fn(async () => ({
-    confirmed: true,
-    closingDateIso: null,
-  })),
-}));
-
 jest.mock('@/components/referrals/terminate-confirmation-toast', () => ({
   confirmReferralTermination: jest.fn(),
 }));
@@ -54,6 +47,7 @@ describe('ReferralTable agent status actions', () => {
   });
 
   afterEach(() => {
+    mockToastCustom.mockClear();
     mockFetch.mockReset();
     mockRefresh.mockReset();
     mockedConfirmReferralTermination.mockReset();
@@ -424,8 +418,6 @@ describe('ReferralTable agent status actions', () => {
             status: 'Paired',
             source: 'referral_table',
             terminatedReason: null,
-            sendClosedEmails: false,
-            sendAgentNpsEmail: false,
           }),
         })
       );
@@ -448,6 +440,7 @@ describe('ReferralTable agent status actions', () => {
             loanFileNumber: 'L-closed',
             status: 'Active Lead',
             dealStatusLabel: 'Under Contract',
+            closingDeal: { closingDate: '2026-08-30T00:00:00.000Z', usedAfc: true },
           },
         ]}
       />
@@ -455,7 +448,26 @@ describe('ReferralTable agent status actions', () => {
 
     fireEvent.change(screen.getByDisplayValue('Active Lead'), { target: { value: 'Closed' } });
 
+    expect(mockToastCustom).toHaveBeenCalledTimes(1);
+    const { container } = render(mockToastCustom.mock.calls[0][0](1));
+    const details = within(container);
+    expect(details.getByRole('heading', { name: 'Confirm close date' })).toBeInTheDocument();
+    expect(details.queryByRole('checkbox')).not.toBeInTheDocument();
+    expect(details.getByLabelText('Closing date')).toHaveValue('2026-08-30');
+    expect(details.getByRole('radio', { name: /financing with AFC/ })).toBeChecked();
+    expect(mockFetch).not.toHaveBeenCalled();
+    fireEvent.change(details.getByLabelText('Closing date'), { target: { value: '2026-08-31' } });
+    fireEvent.click(details.getByRole('radio', { name: /another lender/ }));
+    fireEvent.click(details.getByRole('button', { name: 'Confirm' }));
+
     await waitFor(() => {
+      expect(JSON.parse(mockFetch.mock.calls[0][1].body)).toEqual({
+        status: 'Closed',
+        source: 'referral_table',
+        terminatedReason: null,
+        closingDate: '2026-08-31T06:00:00.000Z',
+        usedAfc: false,
+      });
       expect(screen.getByDisplayValue('Closed')).toBeInTheDocument();
       expect(mockRefresh).toHaveBeenCalled();
     });

@@ -1,6 +1,7 @@
 import { Metadata } from 'next';
 import { notFound } from 'next/navigation';
 import { getReferralById, getAdjacentReferralIds } from '@/lib/server/referrals';
+import { parseSurveyStatus } from '@/lib/survey-status';
 import { getCurrentSession } from '@/lib/auth';
 import { ReferralDetailClient } from '@/components/referrals/referral-detail-client';
 
@@ -27,10 +28,12 @@ export default async function ReferralDetailPage({ params, searchParams }: Refer
   const notes = referral.notes ?? [];
 
   const isAdminLike = viewerRole === 'admin' || viewerRole === 'manager';
+  const surveyStatus = viewerRole === 'admin' ? parseSurveyStatus(searchParams.surveyStatus?.toString()) : null;
   const hasListContext = Boolean(
     searchParams.sortBy || searchParams.sortDirection || searchParams.status ||
     searchParams.mc || searchParams.agent || searchParams.zip ||
-    searchParams.search || searchParams.ahaBucket || searchParams.agentReferrals
+    searchParams.search || searchParams.ahaBucket || searchParams.agentReferrals ||
+    searchParams.timeline || searchParams.maxStageReached || surveyStatus
   );
 
   let prevReferralId: string | null = null;
@@ -47,6 +50,9 @@ export default async function ReferralDetailPage({ params, searchParams }: Refer
       search: searchParams.search?.toString() ?? null,
       ahaBucket: searchParams.ahaBucket?.toString() ?? null,
       agentReferrals: (searchParams.agentReferrals?.toString() as 'yes' | 'no' | undefined) ?? null,
+      timeline: searchParams.timeline?.toString(),
+      maxStageReached: searchParams.maxStageReached?.toString(),
+      surveyStatus,
       sortBy: searchParams.sortBy?.toString() ?? null,
       sortDirection: (searchParams.sortDirection?.toString() as 'asc' | 'desc' | undefined) ?? null,
     });
@@ -54,7 +60,8 @@ export default async function ReferralDetailPage({ params, searchParams }: Refer
     nextReferralId = adjacentIds.nextId;
 
     const preserved = new URLSearchParams();
-    const forwardKeys = ['sortBy', 'sortDirection', 'status', 'mc', 'agent', 'zip', 'search', 'ahaBucket', 'agentReferrals', 'timeline'];
+    const forwardKeys = ['sortBy', 'sortDirection', 'status', 'mc', 'agent', 'zip', 'search', 'ahaBucket', 'agentReferrals', 'timeline', 'maxStageReached'];
+    if (surveyStatus) preserved.set('surveyStatus', surveyStatus);
     for (const key of forwardKeys) {
       const value = searchParams[key];
       if (typeof value === 'string') {

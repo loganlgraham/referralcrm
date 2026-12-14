@@ -12,7 +12,7 @@ import {
 } from '@/utils/referral';
 import { cn } from '@/lib/cn';
 import { Button, buttonClasses } from '@/components/ui/button';
-import { confirmCloseStatusDate } from '@/components/referrals/status-date-confirmation-toast';
+import { confirmCloseStatusDate, paymentClosingFields } from '@/components/referrals/status-date-confirmation-toast';
 import {
   confirmReferralTermination,
   type TerminationResolvedStatus
@@ -24,8 +24,6 @@ export interface DealStageExtras {
   closingDate?: string;
   usedAfc?: boolean;
   usedAfcConfirmedAtClosing?: boolean;
-  sendClosedEmails?: boolean;
-  sendAgentNpsEmail?: boolean;
   terminatedReason?: TerminatedReason;
   nextReferralStatus?: TerminationResolvedStatus;
   lostReason?: LostReason | null;
@@ -174,6 +172,7 @@ function DealRow({
   borrowerName: string;
   isAgentOrigin: boolean;
 }) {
+  const [closing, setClosing] = useState(false);
   const [updating, setUpdating] = useState(false);
   const status = (deal.status as DealStatus | undefined) ?? 'under_contract';
   const muted = isSettledOrDead(deal.status);
@@ -196,41 +195,18 @@ function DealRow({
           .filter(Boolean)
           .join(' · ');
 
-  /** Closing and terminating need extra input, collected in a toast before the write. */
   const handleStage = async (next: DealStatus) => {
     if (updating || next === status) {
       return;
     }
 
     const extras: DealStageExtras = {};
-
     if (next === 'closed') {
-      const askUsedAfc = deal.side !== 'sell';
-      const confirmation = await confirmCloseStatusDate({
-        initialDateIso: deal.closingDate ?? null,
-        canSendClosedEmails: false,
-        defaultSendClosedEmails: false,
-        canSendAgentNpsEmail: false,
-        defaultSendAgentNpsEmail: false,
-        showEmailPreference: false,
-        askUsedAfc,
-        defaultUsedAfc: deal.side === 'sell' ? false : Boolean(deal.usedAfc)
-      });
-      if (!confirmation.confirmed) {
-        return;
-      }
-      extras.closingDate = confirmation.closingDateIso;
-      extras.sendClosedEmails = true;
-      extras.sendAgentNpsEmail = true;
-      extras.usedAfc =
-        deal.side === 'sell'
-          ? false
-          : typeof confirmation.usedAfc === 'boolean'
-            ? confirmation.usedAfc
-            : Boolean(deal.usedAfc);
-      if (deal.side !== 'sell' && typeof confirmation.usedAfc === 'boolean') {
-        extras.usedAfcConfirmedAtClosing = true;
-      }
+      setClosing(true);
+      const details = await confirmCloseStatusDate(deal);
+      setClosing(false);
+      if (!details) return;
+      Object.assign(extras, paymentClosingFields(details));
     }
 
     if (next === 'terminated') {
@@ -274,7 +250,7 @@ function DealRow({
             </p>
             <p className="mt-[3px] break-words text-[13px] leading-5 text-foreground-subtle">{subline}</p>
           </div>
-          <EditDealButton disabled={updating} onEdit={() => onEdit(deal)} />
+          <EditDealButton disabled={updating || closing} onEdit={() => onEdit(deal)} />
         </div>
         <dl className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2.5">
           <div className="min-w-0">
@@ -306,7 +282,7 @@ function DealRow({
           {referralFee ? <span className="text-numeric">{referralFee}</span> : '—'}
         </p>
         <p className={cn(expectedClass, 'text-right')}>{formatCurrency(expectedCents)}</p>
-        <EditDealButton disabled={updating} onEdit={() => onEdit(deal)} />
+        <EditDealButton disabled={updating || closing} onEdit={() => onEdit(deal)} />
       </div>
       {readOnly ? null : (
         <div className="mt-3 flex flex-wrap gap-1.5">
@@ -316,7 +292,7 @@ function DealRow({
               <button
                 key={option.value}
                 type="button"
-                disabled={updating || isCurrent}
+                disabled={updating || closing || isCurrent}
                 aria-current={isCurrent}
                 onClick={() => void handleStage(option.value)}
                 className={cn(

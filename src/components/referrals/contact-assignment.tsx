@@ -11,6 +11,8 @@ import { Button } from '@/components/ui/button';
 import { selectFieldClasses } from '@/components/ui/field-group';
 import { Input } from '@/components/ui/input';
 import { cn } from '@/lib/cn';
+import type { PreferredMcList } from '@/lib/server/preferred-mcs';
+import { fetcher as fetchJson } from '@/utils/fetcher';
 import { metaPillClasses } from '@/components/referrals/referral-rail';
 
 interface PaginatedResponse<T> {
@@ -86,6 +88,7 @@ interface Props {
   className?: string;
   /** Shown under the empty/pending state (e.g. agent waiting on MC pairing). */
   pendingHelper?: string;
+  preferredMcAgentId?: string | null;
   /** Intake auto-suggest metadata for the buy-side agent slot. */
   selectionSource?: 'auto' | 'manual' | null;
   suggestion?: AgentSuggestionDisplay | null;
@@ -120,6 +123,7 @@ export function ContactAssignment({
   onContactChange,
   className,
   pendingHelper,
+  preferredMcAgentId,
   selectionSource = null,
   suggestion = null,
 }: Props) {
@@ -131,9 +135,16 @@ export function ContactAssignment({
 
   const apiUrl = open && canAssign ? `${directoryForType[type]}?all=true&minimal=true` : null;
   const { data: response } = useSWR<PaginatedResponse<AssignmentOption>>(apiUrl, fetcher);
+  const { data: preferred } = useSWR<PreferredMcList>(
+    apiUrl && type === 'mc' && preferredMcAgentId ? `/api/referrals/${referralId}/preferred-mcs` : null,
+    fetchJson, { shouldRetryOnError: false },
+  );
   const { mutate } = useSWRConfig();
   
-  const options = response?.items ?? [];
+  const options = useMemo(() => response?.items ?? [], [response?.items]);
+  const suggestions = preferred && preferred.agentId === preferredMcAgentId
+    ? preferred.suggestions.filter((mc) => options.some((option) => option._id === mc.id && option.active !== false))
+    : [];
 
   const title = useMemo(() => {
     if (type !== 'agent') return labelForType[type];
@@ -313,6 +324,28 @@ export function ContactAssignment({
       </div>
       {open && canAssign && (
         <form onSubmit={handleSubmit} className="mt-3 space-y-3">
+          {suggestions.length > 0 && (
+            <aside className="space-y-2 rounded-lg border border-primary/20 bg-primary-soft p-3 text-xs">
+              <div>
+                <p className="font-semibold text-foreground">Strong past partnerships</p>
+                <p className="mt-1 text-foreground-muted">The agent would introduce a buyer, and the MC would work with them again.</p>
+              </div>
+              {suggestions.map((mc) => (
+                <div key={mc.id}>
+                  <p className="font-semibold">{mc.name} · {mc.deals} surveyed {mc.deals === 1 ? 'closing' : 'closings'}</p>
+                  <p className="text-foreground-muted">
+                    Agent rated MC {mc.fromAgent.toFixed(1)}/10 ({mc.agentCount} {mc.agentCount === 1 ? 'rating' : 'ratings'})
+                    <br />
+                    MC rated agent {mc.fromMc.toFixed(1)}/10 ({mc.mcCount} {mc.mcCount === 1 ? 'rating' : 'ratings'})
+                  </p>
+                </div>
+              ))}
+              <Link className="inline-block font-semibold text-primary hover:underline"
+                href={`/feedback?agentId=${preferredMcAgentId}&view=relationships`}>
+                View agent and MC feedback
+              </Link>
+            </aside>
+          )}
           <label className="block space-y-1.5">
             <span className="text-xs font-medium text-foreground-subtle">Select {title}</span>
             <Input

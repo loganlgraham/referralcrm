@@ -21,6 +21,7 @@ import type { ReferralPayment } from '@/types/referral-payment';
 import {
   confirmCloseStatusDate,
   confirmFeeBreakdownSend,
+  paymentClosingFields,
 } from '@/components/referrals/status-date-confirmation-toast';
 import {
   confirmReferralTermination,
@@ -46,6 +47,11 @@ import {
   describeFeeVerificationStatus,
   type FeeVerificationStatusTone,
 } from '@/components/referrals/fee-verification-status';
+
+type DealStageInput = {
+  paidAmountCents?: number;
+  paidDate?: string;
+};
 
 interface ReferralDealsProps {
   referralId: string;
@@ -94,6 +100,7 @@ type DealUpdatePayload = {
   underContractDate: string | null;
   side: 'buy' | 'sell';
   usedAfc: boolean;
+  usedAfcConfirmedAtClosing?: boolean;
   usedAssignedAgent: boolean;
   receivedAmountCents?: number;
   terminatedReason?: TerminatedReason | null;
@@ -342,9 +349,7 @@ function DealCard({
   onStatusChange: (
     deal: ReferralPayment,
     status: DealStatus,
-    terminationReason?: TerminatedReason | null,
-    paidAmountCents?: number,
-    paidDateIso?: string
+    input?: DealStageInput
   ) => Promise<boolean> | boolean;
   onDelete: (deal: ReferralPayment) => void;
   onUpdate: (deal: ReferralPayment, payload: DealUpdatePayload) => Promise<boolean>;
@@ -388,6 +393,8 @@ function DealCard({
   const [usedAfc, setUsedAfc] = useState(Boolean(deal.usedAfc));
   const [usedAssignedAgent, setUsedAssignedAgent] = useState(deal.usedAssignedAgent ?? true);
   const [markPaid, setMarkPaid] = useState(deal.status === 'paid');
+  const statusToSend = viewerRole === 'admin' && markPaid ? 'paid' : status;
+  const isChangingToClosed = statusToSend === 'closed' && deal.status !== 'closed';
   const [terminatedReason, setTerminatedReason] = useState<TerminatedReason | null>(
     (deal.terminatedReason as TerminatedReason | undefined) ?? null
   );
@@ -609,7 +616,6 @@ function DealCard({
       return;
     }
 
-    const statusToSend = viewerRole === 'admin' && markPaid ? 'paid' : status;
     let nextReferralStatus: TerminationResolvedStatus | undefined;
     let nextLostReason: LostReason | null | undefined;
     let reasonToSend = terminatedReason;
@@ -630,15 +636,14 @@ function DealCard({
       return;
     }
     setSaving(true);
-    // Only auto-set closing date when status is CHANGING to 'closed' (not already closed)
-    const isChangingToClosed = statusToSend === 'closed' && deal.status !== 'closed';
-    const closingDateToSend = isChangingToClosed
-      ? closingDate
-        ? closingDateInputToIso(closingDate)
-        : new Date().toISOString()
-      : closingDate
-        ? closingDateInputToIso(closingDate)
-        : null;
+    const details = isChangingToClosed
+      ? await confirmCloseStatusDate({ side, closingDate, usedAfc })
+      : null;
+    if (isChangingToClosed && !details) {
+      setSaving(false);
+      return;
+    }
+    const closingDateToSend = details?.closingDate ?? (closingDate ? closingDateInputToIso(closingDate) : null);
     const success = await onUpdate(deal, {
       status: statusToSend,
       expectedAmountCents: finalExpectedAmountCents,
@@ -656,7 +661,8 @@ function DealCard({
       // Always include agentId, even if empty (will be converted to null)
       agentId: agentId.trim() || null,
       side,
-      usedAfc: side === 'sell' ? false : usedAfc,
+      usedAfc: side === 'sell' ? false : details?.usedAfc ?? usedAfc,
+      usedAfcConfirmedAtClosing: details?.usedAfc !== undefined,
       usedAssignedAgent,
       receivedAmountCents: netReferralFeePaidCents,
       terminatedReason: statusToSend === 'terminated' ? reasonToSend : undefined,
@@ -726,7 +732,7 @@ function DealCard({
 
             const paidAmountCents = Math.round(parsedAmount * 100);
             const paidDateIso = dateStringToLocalISO(paidDateDraft);
-            const updated = await onStatusChange(deal, 'paid', undefined, paidAmountCents, paidDateIso);
+            const updated = await onStatusChange(deal, 'paid', { paidAmountCents, paidDate: paidDateIso });
             if (updated) {
               toast.dismiss(toastInstance);
             }
@@ -854,7 +860,7 @@ function DealCard({
         {canManage && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <Button variant="ghost" size="icon" aria-label="Deal actions" className="-mr-2 -mt-1 shrink-0">
+              <Button variant="ghost" size="icon" aria-label="Deal actions" disabled={Boolean(statusUpdating) || saving} className="-mr-2 -mt-1 shrink-0">
                 <MoreHorizontal className="h-4 w-4" />
               </Button>
             </DropdownMenuTrigger>
@@ -908,7 +914,7 @@ function DealCard({
         getLabel={getDealStatusLabel}
         isOutcome={isTerminatedDealStatus}
         outcomeLabel={terminatedReasonLabel ? `Terminated · ${terminatedReasonLabel}` : null}
-        disabled={!canManage || Boolean(statusUpdating)}
+        disabled={!canManage || Boolean(statusUpdating) || editing}
         ariaLabel="Deal stage"
         onSelect={(next) => {
           if (next === 'paid') {
@@ -918,7 +924,6 @@ function DealCard({
           void onStatusChange(deal, next);
         }}
       />
-
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-t border-border pt-3 text-xs text-foreground-subtle">
         {dateItems.map((item) => (
           <span key={item.label}>
@@ -1188,7 +1193,7 @@ function DealCard({
               Cancel
             </Button>
             <Button type="submit" size="sm" loading={saving}>
-              {saving ? 'Saving…' : 'Save changes'}
+              {saving ? 'Saving…' : isChangingToClosed ? 'Mark closed' : 'Save changes'}
             </Button>
           </div>
         </form>
@@ -1234,6 +1239,8 @@ export function ReferralDeals({
 
   const [status, setStatus] = useState<DealStatus>('under_contract');
   const [markPaid, setMarkPaid] = useState(false);
+  const statusToSend = viewerRole === 'admin' && markPaid ? 'paid' : status;
+  const creatingClosedDeal = statusToSend === 'closed';
   const [expectedAmount, setExpectedAmount] = useState('');
   const [expectedManuallyEdited, setExpectedManuallyEdited] = useState(false);
   const [netReferralFeePaid, setNetReferralFeePaid] = useState('');
@@ -1510,55 +1517,24 @@ export function ReferralDeals({
       return;
     }
 
-      if (status === 'terminated' && !terminatedReason) {
-        toast.error('Select a termination reason');
-        return;
-      }
+    if (status === 'terminated' && !terminatedReason) {
+      toast.error('Select a termination reason');
+      return;
+    }
 
-      setSubmitting(true);
-      try {
-        const statusToSend = viewerRole === 'admin' && markPaid ? 'paid' : status;
-        const closingDateToSend = closingDate
-          ? closingDateInputToIso(closingDate)
-          : statusToSend === 'closed'
-            ? new Date().toISOString()
-            : null;
-        const response = await fetch('/api/payments', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            referralId,
-            status: statusToSend,
-            expectedAmountCents: finalExpectedAmountCents,
-            receivedAmountCents: netReferralFeePaidCents,
-          netReferralFeePaidCents,
-          contractPriceCents,
-          commissionBasisPoints,
-          commissionFlatFeeCents,
-          referralFeeBasisPoints,
-          propertyAddress: propertyAddress.trim() || null,
-          propertyCity: propertyCity.trim() || null,
-          propertyState: propertyState.trim().toUpperCase() || null,
-          propertyPostalCode: propertyPostalCode.trim() || null,
-          closingDate: closingDateToSend,
-          underContractDate: underContractDate ? dateStringToLocalISO(underContractDate) : new Date().toISOString(),
-          agentId: agentId || null,
-          usedAfc: effectiveCreateSide === 'sell' ? false : usedAfc,
-          usedAssignedAgent: isAgentOrigin ? true : usedAssignedAgent,
-          agentAttribution: isOutsideAgent ? 'OUTSIDE_AGENT' : null,
-          side: effectiveCreateSide,
-          terminatedReason: statusToSend === 'terminated' ? terminatedReason : undefined,
-        }),
-      });
-
-      if (!response.ok) {
-        toast.error('Unable to save deal');
-        return;
-      }
-
-      const payload = (await response.json()) as { id: string; createdAt?: string };
-        onDealCreated({
-          _id: payload.id,
+    setSubmitting(true);
+    try {
+      const details = creatingClosedDeal
+        ? await confirmCloseStatusDate({ side: effectiveCreateSide, closingDate, usedAfc })
+        : null;
+      if (creatingClosedDeal && !details) return;
+      const closingDateToSend = details?.closingDate ?? (closingDate ? closingDateInputToIso(closingDate) : null);
+      const financing = effectiveCreateSide === 'sell' ? false : details?.usedAfc ?? usedAfc;
+      const response = await fetch('/api/payments', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          referralId,
           status: statusToSend,
           expectedAmountCents: finalExpectedAmountCents,
           receivedAmountCents: netReferralFeePaidCents,
@@ -1573,19 +1549,51 @@ export function ReferralDeals({
           propertyPostalCode: propertyPostalCode.trim() || null,
           closingDate: closingDateToSend,
           underContractDate: underContractDate ? dateStringToLocalISO(underContractDate) : new Date().toISOString(),
-          agent: agentId ? { id: agentId, name: agents.find((option) => option.id === agentId)?.name ?? null } : null,
           agentId: agentId || null,
-          usedAfc: effectiveCreateSide === 'sell' ? false : usedAfc,
+          usedAfc: financing,
+          usedAfcConfirmedAtClosing: details?.usedAfc !== undefined,
           usedAssignedAgent: isAgentOrigin ? true : usedAssignedAgent,
+          agentAttribution: isOutsideAgent ? 'OUTSIDE_AGENT' : null,
           side: effectiveCreateSide,
           terminatedReason: statusToSend === 'terminated' ? terminatedReason : undefined,
-          createdAt: payload.createdAt ?? new Date().toISOString(),
-          updatedAt: payload.createdAt ?? new Date().toISOString(),
-          paidDate: null,
-          invoiceDate: null,
-        });
+        }),
+      });
+
+      if (!response.ok) {
+        toast.error('Unable to save deal');
+        return;
+      }
+
+      const payload = (await response.json()) as { id: string; createdAt?: string };
+      onDealCreated({
+        _id: payload.id,
+        status: statusToSend,
+        expectedAmountCents: finalExpectedAmountCents,
+        receivedAmountCents: netReferralFeePaidCents,
+        netReferralFeePaidCents,
+        contractPriceCents,
+        commissionBasisPoints,
+        commissionFlatFeeCents,
+        referralFeeBasisPoints,
+        propertyAddress: propertyAddress.trim() || null,
+        propertyCity: propertyCity.trim() || null,
+        propertyState: propertyState.trim().toUpperCase() || null,
+        propertyPostalCode: propertyPostalCode.trim() || null,
+        closingDate: closingDateToSend,
+        underContractDate: underContractDate ? dateStringToLocalISO(underContractDate) : new Date().toISOString(),
+        agent: agentId ? { id: agentId, name: agents.find((option) => option.id === agentId)?.name ?? null } : null,
+        agentId: agentId || null,
+        usedAfc: financing,
+        usedAssignedAgent: isAgentOrigin ? true : usedAssignedAgent,
+        side: effectiveCreateSide,
+        terminatedReason: statusToSend === 'terminated' ? terminatedReason : undefined,
+        createdAt: payload.createdAt ?? new Date().toISOString(),
+        updatedAt: payload.createdAt ?? new Date().toISOString(),
+        paidDate: null,
+        invoiceDate: null,
+      });
       setShowForm(false);
-      toast.success('Deal added');
+      if (statusToSend !== 'closed') toast.success('Deal added');
     } catch (error) {
       console.error(error);
       toast.error('Something went wrong while saving the deal');
@@ -1597,13 +1605,11 @@ export function ReferralDeals({
   const handleStatusChange = async (
     deal: ReferralPayment,
     nextStatus: DealStatus,
-    terminationReason?: TerminatedReason | null,
-    paidAmountCents?: number,
-    paidDateFromAction?: string
+    { paidAmountCents, paidDate }: DealStageInput = {}
   ): Promise<boolean> => {
     if (statusUpdating[deal._id]) return false;
 
-    let resolvedTerminationReason = terminationReason ?? null;
+    let resolvedTerminationReason: TerminatedReason | null = null;
     let nextReferralStatus: TerminationResolvedStatus | undefined;
     let nextLostReason: LostReason | null | undefined;
     if (nextStatus === 'terminated') {
@@ -1618,80 +1624,24 @@ export function ReferralDeals({
       nextReferralStatus = confirmation.resolvedStatus;
       nextLostReason = confirmation.lostReason ?? null;
     }
-    
-    let closingDate: string | undefined;
-    let sendClosedEmails = false;
-    let sendAgentNpsEmail = false;
 
-    let confirmedUsedAfc: boolean | undefined;
-    if (nextStatus === 'closed') {
-      const usedAssignedAgent = deal.usedAssignedAgent ?? false;
-      const closeUsedAfc = deal.side === 'sell' ? false : Boolean(deal.usedAfc);
-      const askUsedAfc = deal.side !== 'sell' && (viewerRole === 'admin' || viewerRole === 'agent');
-
-      if (viewerRole === 'admin' || viewerRole === 'agent') {
-        const confirmation = await confirmCloseStatusDate({
-          initialDateIso: deal.closingDate ?? null,
-          canSendClosedEmails: viewerRole === 'admin' ? usedAssignedAgent : false,
-          defaultSendClosedEmails: viewerRole === 'admin' ? usedAssignedAgent : false,
-          canSendAgentNpsEmail: viewerRole === 'admin' ? closeUsedAfc : false,
-          defaultSendAgentNpsEmail: viewerRole === 'admin' ? closeUsedAfc : false,
-          showEmailPreference: viewerRole === 'admin',
-          askUsedAfc,
-          defaultUsedAfc: closeUsedAfc,
-        });
-
-        if (!confirmation.confirmed) {
-          return false;
-        }
-
-        closingDate = confirmation.closingDateIso;
-        sendClosedEmails =
-          viewerRole === 'admin' ? confirmation.sendClosedEmails : true;
-        sendAgentNpsEmail =
-          viewerRole === 'admin' ? confirmation.sendAgentNpsEmail : true;
-        if (askUsedAfc && typeof confirmation.usedAfc === 'boolean') {
-          confirmedUsedAfc = confirmation.usedAfc;
-        }
-
-        if (sendClosedEmails) {
-          toast.success('A referral rating email will be sent to the referral.');
-        }
-        if (sendAgentNpsEmail) {
-          toast.success('An MC NPS email will be sent to the agent.');
-        }
-      }
-    }
-
-    if (nextStatus === 'paid' && (viewerRole !== 'admin' || !paidDateFromAction || paidAmountCents == null)) {
+    if (nextStatus === 'paid' && (viewerRole !== 'admin' || !paidDate || paidAmountCents == null)) {
       return false;
     }
 
-    const paidDate = nextStatus === 'paid' ? paidDateFromAction : undefined;
     setStatusUpdating((previous) => ({ ...previous, [deal._id]: true }));
     try {
+      const closing = nextStatus === 'closed' ? await confirmCloseStatusDate(deal) : null;
+      if (nextStatus === 'closed' && !closing) return false;
       const receivedAmountCents = nextStatus === 'paid' ? paidAmountCents : undefined;
       const patchPayload: Record<string, unknown> = {
         id: deal._id,
         status: nextStatus,
-        closingDate,
+        ...(closing ? paymentClosingFields(closing) : {}),
         paidDate,
         receivedAmountCents,
         netReferralFeePaidCents: receivedAmountCents,
-        sendClosedEmails,
-        sendAgentNpsEmail,
       };
-      if (nextStatus === 'closed') {
-        patchPayload.usedAfc =
-          deal.side === 'sell'
-            ? false
-            : typeof confirmedUsedAfc === 'boolean'
-              ? confirmedUsedAfc
-              : Boolean(deal.usedAfc);
-        if (deal.side !== 'sell' && typeof confirmedUsedAfc === 'boolean') {
-          patchPayload.usedAfcConfirmedAtClosing = true;
-        }
-      }
       if (nextStatus === 'terminated') {
         patchPayload.terminatedReason = resolvedTerminationReason;
         patchPayload.nextReferralStatus = nextReferralStatus;
@@ -1721,14 +1671,15 @@ export function ReferralDeals({
         receivedAmountCents: resolvedPaidAmountCents ?? deal.receivedAmountCents,
         netReferralFeePaidCents: resolvedPaidAmountCents ?? deal.netReferralFeePaidCents,
         terminatedReason: nextStatus === 'terminated' ? resolvedTerminationReason : null,
-        closingDate: patchResult.closingDate ?? closingDate ?? deal.closingDate ?? null,
+        closingDate: patchResult.closingDate ?? closing?.closingDate ?? deal.closingDate ?? null,
+        usedAfc: closing?.usedAfc ?? deal.usedAfc,
         paidDate: patchResult.paidDate ?? paidDate ?? deal.paidDate ?? null,
         updatedAt: new Date().toISOString(),
       }, {
         referralStatus: patchResult.referralStatus,
         referralStatusLastUpdated: patchResult.referralStatusLastUpdated,
       });
-      toast.success('Deal stage updated');
+      if (nextStatus !== 'closed') toast.success('Deal stage updated');
       return true;
     } catch (error) {
       console.error(error);
@@ -1823,7 +1774,7 @@ export function ReferralDeals({
         referralStatus: patchResult.referralStatus,
         referralStatusLastUpdated: patchResult.referralStatusLastUpdated,
       });
-      toast.success('Deal updated');
+      if (payload.status !== 'closed' || deal.status === 'closed') toast.success('Deal updated');
       return true;
     } catch (error) {
       console.error(error);
@@ -2093,7 +2044,7 @@ export function ReferralDeals({
 
           <div className="flex justify-end border-t border-border pt-4">
             <Button type="submit" size="sm" loading={submitting}>
-              {submitting ? 'Saving…' : 'Add deal'}
+              {submitting ? 'Saving…' : creatingClosedDeal ? 'Add closed deal' : 'Add deal'}
             </Button>
           </div>
         </form>

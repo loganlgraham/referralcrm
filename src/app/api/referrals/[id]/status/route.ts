@@ -26,10 +26,6 @@ import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler
 import { mapReferralStatusToDealStatus } from '@/lib/server/referral-deal-status-mapper';
 import { resolveTerminationSnapshotUpdate } from '@/lib/server/terminated-deal-fee';
 import { type ReferralStatus } from '@/constants/referrals';
-import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
-import { renderAgentCloseEmail, renderBorrowerCloseEmail } from '@/lib/email-templates/close-nps';
-import { getReferralAppBaseUrl } from '@/lib/referral-links';
-import { createNPSToken } from '@/lib/server/nps';
 import { normalizeDealPropertyZipInput } from '@/utils/deal-property-zip';
 import {
   deriveReferralStatusFromSides,
@@ -231,6 +227,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
 
   let createdDeal: any = null;
   let syncedDeal: any = null;
+  let newlyClosed = false;
   const expectedAmountBeforeTerminationById = new Map<string, number>();
   type StatusSyncError = {
     code: 'agent_record_missing' | 'deal_unassigned' | 'deal_missing';
@@ -700,6 +697,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       latestAttributedDeal.status = mappedDealStatus;
       applyTerminationSnapshot(latestAttributedDeal, previousDealStatus);
       if (mappedDealStatus === 'closed') {
+        newlyClosed = !['closed', 'payment_sent', 'paid'].includes(previousDealStatus);
         latestAttributedDeal.closingDate = parsed.data.closingDate
           ? new Date(parsed.data.closingDate)
           : latestAttributedDeal.closingDate ?? now;
@@ -717,125 +715,6 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       }
       await latestAttributedDeal.save();
       syncedDeal = latestAttributedDeal.toObject();
-
-      if (mappedDealStatus === 'closed' && !isAgitDeal && isTransactionalEmailConfigured()) {
-        const shouldSendClosedEmails = parsed.data.sendClosedEmails ?? false;
-        const shouldSendAgentNpsEmail = parsed.data.sendAgentNpsEmail ?? false;
-        const sendAgentClosedCongrats = latestAttributedDeal.usedAfc === true;
-        const origin = getReferralAppBaseUrl();
-
-        if (shouldSendClosedEmails || (shouldSendAgentNpsEmail && sendAgentClosedCongrats)) {
-          try {
-            const dealAgentId = latestAttributedDeal.agentId ? String(latestAttributedDeal.agentId) : null;
-            const sideSpecificAgentId = getAgentIdForSide(
-              {
-                buySideAgent: referral.buySideAgent as any,
-                sellSideAgent: referral.sellSideAgent as any,
-                assignedAgent: referral.assignedAgent as any,
-              },
-              requestSide
-            );
-            const assignedAgentRef = referral.assignedAgent as { _id?: unknown } | null | undefined;
-            const fallbackAssignedAgentId = assignedAgentRef?._id ? String(assignedAgentRef._id) : null;
-            const resolvedAgentId = dealAgentId ?? sideSpecificAgentId ?? fallbackAssignedAgentId;
-            const resolvedAgent = resolvedAgentId
-              ? await Agent.findById(resolvedAgentId)
-                .select('name email')
-                .lean<{ _id: unknown; name?: string | null; email?: string | null } | null>()
-              : null;
-            const agentId = resolvedAgentId ?? (resolvedAgent?._id ? String(resolvedAgent._id) : null);
-            const agentName = resolvedAgent?.name ?? 'this agent';
-            const agentEmail = resolvedAgent?.email ?? null;
-            const borrowerEmail = referral.borrower?.email ?? null;
-            const borrowerName = referral.borrower?.name || referral.borrower?.firstName || 'Client';
-            const borrowerFirstName =
-              referral.borrower?.firstName ||
-              (referral.borrower?.name ? referral.borrower.name.split(' ')[0] : null) ||
-              'there';
-
-            if (shouldSendClosedEmails && borrowerEmail && agentId) {
-              const agentSurveyToken = await createNPSToken({
-                paymentId: latestAttributedDeal._id.toString(),
-                referralId: referral._id.toString(),
-                type: 'agent',
-                targetId: agentId,
-                recipientEmail: borrowerEmail,
-                recipientName: borrowerName,
-                agentName,
-              });
-              const agentSurveyUrl = `${origin}/nps/agent?token=${agentSurveyToken}`;
-
-              const borrowerEmailContent = renderBorrowerCloseEmail({
-                borrowerFirstName,
-                agentName,
-                surveyUrl: agentSurveyUrl,
-              });
-              const borrowerSurveySentStatus = await sendTransactionalEmail({
-                to: [borrowerEmail],
-                subject: 'Congrats on Your New Home!',
-                html: borrowerEmailContent.html,
-                text: borrowerEmailContent.text,
-              });
-              if (borrowerSurveySentStatus === true) {
-                await logReferralActivity({
-                  referralId: referral._id,
-                  actorRole: session.user.role,
-                  actorId: session.user.id,
-                  channel: 'email',
-                  content: `Satisfaction rating survey emailed to borrower for feedback on ${agentName}.`,
-                });
-              }
-            }
-
-            if (shouldSendAgentNpsEmail && sendAgentClosedCongrats && agentEmail) {
-              const lenderRef = referral.lender as { _id?: unknown } | null | undefined;
-              const lenderId = lenderRef?._id ? String(lenderRef._id) : null;
-              let lenderSurveyUrl: string | null = null;
-
-              if (lenderId) {
-                const lenderSurveyToken = await createNPSToken({
-                  paymentId: latestAttributedDeal._id.toString(),
-                  referralId: referral._id.toString(),
-                  type: 'lender',
-                  targetId: lenderId,
-                  recipientEmail: agentEmail,
-                  recipientName: agentName,
-                });
-                lenderSurveyUrl = `${origin}/nps/lender?token=${lenderSurveyToken}`;
-              }
-
-              const agentFirstName = agentName.split(' ')[0] || 'there';
-              const borrowerDisplayName =
-                referral.borrower?.name || referral.borrower?.firstName || 'your client';
-              const agentCloseEmail = renderAgentCloseEmail({
-                agentFirstName,
-                borrowerDisplayName,
-                lenderSurveyUrl,
-              });
-
-              const agentCloseSurveySentStatus = await sendTransactionalEmail({
-                to: [agentEmail],
-                subject: 'Congratulations on Your Closed Deal!',
-                html: agentCloseEmail.html,
-                text: agentCloseEmail.text,
-              });
-              if (agentCloseSurveySentStatus === true && lenderSurveyUrl) {
-                const lenderPopStatus = referral.lender as { name?: string | null } | null | undefined;
-                const lenderLabelStatus = lenderPopStatus?.name?.trim() || 'their mortgage consultant';
-                await logReferralActivity({
-                  referralId: referral._id,
-                  actorRole: session.user.role,
-                  actorId: session.user.id,
-                  channel: 'email',
-                  content: `Satisfaction rating survey emailed to agent for feedback on ${lenderLabelStatus}.`,
-                });
-              }
-            }
-          } catch (emailError) {
-            console.error('Failed to send close-status NPS emails:', emailError);
-          }
-        }
-      }
     } else if (dealMappedStatusUpdateFromTable && session.user.role === 'agent' && currentAgentId) {
       syncError = await forceLostForUnassignedDeal();
     }
@@ -850,6 +729,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
     await reconcileClosingAdminTasks({
       referralId: referral._id.toString(),
       paymentId: changedDeal?._id ? String(changedDeal._id) : undefined,
+      newlyClosed,
       actorId: session.user.id,
     }).catch((error) => {
       console.error('[Admin Tasks] Failed to reconcile closing tasks after referral status update:', error);

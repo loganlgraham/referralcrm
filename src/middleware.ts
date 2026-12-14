@@ -4,6 +4,8 @@ import { getToken } from 'next-auth/jwt';
 
 const protectedRoutes = [
   '/dashboard',
+  '/feedback',
+  '/survey-lab',
   '/referrals',
   '/agents',
   '/lenders',

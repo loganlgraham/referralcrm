@@ -16,6 +16,12 @@ export interface ReferralLatestDeal {
   closingDate: string | null;
 }
 
+/** Defaults for the specific payment the agent's status change will update. */
+export interface ReferralClosingDeal {
+  closingDate: string | null;
+  usedAfc?: boolean | null;
+}
+
 export interface ReferralCounterparty {
   name: string;
   email: string | null;

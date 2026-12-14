@@ -252,6 +252,16 @@ const referralSchema = new Schema(
       index: true,
     },
     autoUpdateRemindersEnabled: { type: Boolean, default: false },
+    surveySkips: {
+      select: false,
+      type: [{
+        _id: false,
+        dealId: { type: String, required: true },
+        skippedAt: { type: Date, required: true },
+        skippedBy: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+      }],
+      default: undefined,
+    },
     lastAutoReminderSentAt: { type: Date, default: null },
     lastManualReminderSentAt: { type: Date, default: null },
     lastUpdateRequestResponseNotifiedAt: { type: Date, default: null },

@@ -1,4 +1,5 @@
 import { sendOnPair } from '@/lib/server/mock-fub-send';
+import { sendTransactionalEmail } from '@/lib/email';
 import { getCurrentSession } from '@/lib/auth';
 import { connectMongo } from '@/lib/mongoose';
 import { Referral } from '@/models/referral';
@@ -32,6 +33,11 @@ jest.mock('next/server', () => {
     NextResponse: MockNextResponse,
   };
 });
+
+jest.mock('@/lib/email', () => ({
+  isTransactionalEmailConfigured: () => true,
+  sendTransactionalEmail: jest.fn(),
+}));
 
 jest.mock('@/lib/auth', () => ({
   getCurrentSession: jest.fn(),
@@ -81,10 +87,6 @@ jest.mock('@/utils/location', () => ({
 
 jest.mock('@/lib/server/notifications', () => ({
   createAdminNotifications: jest.fn(),
-}));
-
-jest.mock('@/lib/server/nps', () => ({
-  createNPSToken: jest.fn(),
 }));
 
 jest.mock('@/lib/server/update-request-response', () => ({
@@ -240,7 +242,36 @@ describe('Referral status route table-driven deal status sync', () => {
     });
     expect(latestDeal.status).toBe('closed');
     expect(latestDeal.save).toHaveBeenCalled();
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith(
+      expect.objectContaining({ newlyClosed: true, paymentId: 'pay-1' })
+    );
     expect(mockedLogReferralActivity).toHaveBeenCalled();
+  });
+
+  it('ignores retired survey controls when closing a deal from the agent list', async () => {
+    const referralDoc = makeReferralDoc();
+    mockedReferralFindById.mockReturnValue(referralDoc);
+    const latestDeal = makeLatestDealDoc();
+    mockPaymentFindOneChain(latestDeal);
+    const closingDate = '2026-03-09T06:00:00.000Z';
+
+    const response = await postHandler(makeRequest({
+      status: 'Closed',
+      source: 'referral_table',
+      closingDate,
+      usedAfc: false,
+      sendClosedEmails: true,
+      sendAgentNpsEmail: true,
+    }), { params: { id: 'ref-1' } });
+
+    expect(response.status).toBe(200);
+    expect(latestDeal).toMatchObject({
+      status: 'closed',
+      closingDate: new Date(closingDate),
+      usedAfc: false,
+      usedAfcAtClosing: false,
+    });
+    expect(sendTransactionalEmail).not.toHaveBeenCalled();
   });
 
   it('passes terminatedReason to latest deal and persists referral status', async () => {
@@ -913,6 +944,7 @@ describe('Referral status route table-driven deal status sync', () => {
     expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
       referralId: 'ref-1',
       paymentId: 'new-sell-deal',
+      newlyClosed: false,
       actorId: 'admin-1',
     });
     expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(

@@ -1,3 +1,5 @@
+import Link from 'next/link';
+import { isSurveySandbox } from '@/lib/server/survey-sandbox';
 import { ReactNode } from 'react';
 import { redirect } from 'next/navigation';
 import { getCurrentSession, Session } from '@/lib/auth';
@@ -27,7 +29,15 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       <MobileNav session={session} />
       <main className="px-4 pb-10 pt-6 md:ml-64 md:px-8 md:pb-12 md:pt-8">
         <DashboardClientShell>
-          <div className="mx-auto max-w-7xl space-y-6">{children}</div>
+          <div className="mx-auto max-w-7xl space-y-6">
+            {isSurveySandbox() && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-raised px-4 py-2 text-sm">
+                <span>Local survey test · Sample referrals · Email stays here</span>
+                {session.user.role === 'admin' && <Link href="/survey-lab" prefetch={false} className="font-semibold underline">Test inbox &amp; sample deals</Link>}
+              </div>
+            )}
+            {children}
+          </div>
         </DashboardClientShell>
       </main>
     </div>

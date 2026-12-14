@@ -22,6 +22,7 @@ import {
   getReferralStatusLabel,
   normalizeReferralStatus
 } from '@/constants/referrals';
+import type { ReferralPayment } from '@/types/referral-payment';
 import { StatusChanger } from '@/components/referrals/status-changer';
 import { SLAWidget } from '@/components/referrals/sla-widget';
 import type { Contact } from '@/components/referrals/contact-assignment';
@@ -97,6 +98,7 @@ interface ContractDraftSnapshot {
 type ReferralHeaderProps = {
   referral: any;
   viewerRole: ViewerRole;
+  deals?: ReferralPayment[];
   latestDealStatus?: ReferralStatus | null;
   latestBuyDealStatus?: ReferralStatus | null;
   latestSellDealStatus?: ReferralStatus | null;
@@ -141,6 +143,7 @@ type ReferralHeaderProps = {
 export function ReferralHeader({
   referral,
   viewerRole,
+  deals = [],
   latestDealStatus = null,
   latestBuyDealStatus = null,
   latestSellDealStatus = null,
@@ -754,6 +757,10 @@ export function ReferralHeader({
   const buyStatusDisplay = getReferralStatusLabel(buyStatusLabel, { isAgentOrigin });
   const sellStatusDisplay = getReferralStatusLabel(sellStatusLabel, { isAgentOrigin });
   const oppositeSideStatusDisplay = getReferralStatusLabel(oppositeSideStatus, { isAgentOrigin });
+  // Match the status route's latest assigned-agent deal on the selected side.
+  const closingDeal = (side: 'buy' | 'sell') => deals.find(
+    (deal) => deal.side === side && deal.usedAssignedAgent && deal.agentAttribution !== 'OUTSIDE_AGENT'
+  );
   const latestDealStatusLabel = latestDealStatus ?? 'No deals yet';
   const latestBuyDealStatusLabel = latestBuyDealStatus ?? 'No deals yet';
   const latestSellDealStatusLabel = latestSellDealStatus ?? 'No deals yet';
@@ -817,6 +824,7 @@ export function ReferralHeader({
                         includeTerminalStatuses
                         isAgentOrigin={isAgentOrigin}
                         side="buy"
+                        closingDeal={closingDeal('buy')}
                         statusLabel="Buy side stage"
                         mode="track"
                         compactTrack
@@ -841,6 +849,7 @@ export function ReferralHeader({
                         includeTerminalStatuses
                         isAgentOrigin={isAgentOrigin}
                         side="sell"
+                        closingDeal={closingDeal('sell')}
                         statusLabel="Sell side stage"
                         mode="track"
                         compactTrack
@@ -893,6 +902,7 @@ export function ReferralHeader({
                   includeTerminalStatuses={viewerRole === 'admin'}
                   isAgentOrigin={isAgentOrigin}
                   side={primarySide}
+                  closingDeal={closingDeal(primarySide)}
                   statusLabel="Status"
                   mode="track"
                   daysInStatus={daysInStatus}

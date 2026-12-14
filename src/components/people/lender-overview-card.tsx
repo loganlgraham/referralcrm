@@ -144,6 +144,7 @@ export function LenderOverviewCard({ lender, isAdmin }: LenderOverviewCardProps)
           <p>
             NMLS ID: <span className="text-numeric">{lender.nmlsId || '—'}</span>
           </p>
+          {isAdmin && <Link className="inline-block font-medium text-primary hover:underline" href={`/feedback?mcId=${lender._id}&days=all`}>View survey feedback</Link>}
           {isAdmin && lender.npsScore !== null && lender.npsScore !== undefined && (
             <p>
               NPS Score:{' '}

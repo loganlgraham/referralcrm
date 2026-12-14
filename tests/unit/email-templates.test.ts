@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { formatDate } from '@/utils/formatters';
 
 import { renderMagicLinkEmail, renderPasswordResetEmail } from '@/lib/email-templates/auth';
-import { renderBorrowerCloseEmail } from '@/lib/email-templates/close-nps';
+import { renderSurveyInvitation } from '@/lib/email-templates/survey-invitation';
 import { generateFeeBreakdownEmailHTML } from '@/lib/email-templates/fee-breakdown';
 import { renderEmailHtml } from '@/lib/email-templates/layout';
 import { emailButton } from '@/lib/email-templates/primitives';
@@ -166,15 +166,18 @@ describe('email renderers', () => {
   });
 
   it('renders a borrower close email with a charcoal CTA', () => {
-    const { html } = renderBorrowerCloseEmail({
-      borrowerFirstName: 'Jamie',
-      agentName: 'Sam Agent',
-      surveyUrl: 'https://referrio.app/nps/agent?token=t',
-    });
-    expect(html).toContain('Congrats on your new home');
-    expect(html).toContain('Rate Your Agent');
+    const { html } = renderSurveyInvitation({
+      subject: 'Congratulations on your closing!',
+      role: 'client',
+      body: 'Hi Jamie,\n\nHow was your experience with Sam Agent?',
+    }, 'https://referrio.app/nps/survey?token=t');
+    expect(html).toContain('Congratulations on your closing!');
+    expect(html).toContain('Share feedback');
+    expect(html).toContain('https://referrio.app/nps/survey?token=t');
     expect(html).toContain(EMAIL_COLORS.primary);
-    expect(html).toContain('Sent by Referrio');
+    expect(html).not.toContain('Sent by Referrio');
+    expect(html).not.toContain('<img');
+    expect(html).toContain('This private link expires in 30 days.');
   });
 });
 

@@ -5,14 +5,10 @@ import Link from 'next/link';
 import { cn } from '@/lib/cn';
 import { getReferralStatusLabel } from '@/constants/referrals';
 import { StatusPill } from '@/components/ui/status-pill';
-import { Button, buttonClasses } from '@/components/ui/button';
+import { Button } from '@/components/ui/button';
 import { buildGmailComposeUrl } from '@/utils/gmail';
-import {
-  formatRelativeDays,
-  getAgentStatusChoices,
-  isQuietStatusChoice
-} from '@/components/referrals/agent-referral-shared';
-import type { AgentReferralRowProps } from '@/components/referrals/agent-referral-row';
+import { formatRelativeDays } from '@/components/referrals/agent-referral-shared';
+import { AgentStatusChoices, type AgentReferralRowProps } from '@/components/referrals/agent-referral-row';
 
 const EYEBROW = 'font-mono text-[10px] font-semibold uppercase tracking-[0.18em] text-foreground-subtle';
 
@@ -179,33 +175,7 @@ function CardPanel({
 
   return (
     <div className="space-y-4 border-t border-border bg-surface-muted px-4 pb-4 pt-3.5">
-      <div>
-        <p className={cn(EYEBROW, 'mb-2')}>Where are they now?</p>
-        <div className="flex flex-wrap gap-1.5">
-          {getAgentStatusChoices(row.status).map((status) => {
-            const isCurrent = status === row.status;
-            return (
-              <button
-                key={status}
-                type="button"
-                disabled={pending || isCurrent}
-                aria-current={isCurrent}
-                onClick={() => onApplyStatus(row, status)}
-                className={cn(
-                  buttonClasses({ variant: 'secondary', size: 'md' }),
-                  isCurrent
-                    ? 'bg-info-soft font-semibold text-info shadow-[inset_0_0_0_1px_hsl(var(--info)/0.25)] ring-0 hover:bg-info-soft'
-                    : isQuietStatusChoice(status)
-                      ? 'text-foreground-subtle'
-                      : undefined
-                )}
-              >
-                {getReferralStatusLabel(status)}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <AgentStatusChoices row={row} pending={pending} onApplyStatus={onApplyStatus} />
 
       <form onSubmit={handleSubmit}>
         <p className={cn(EYEBROW, 'mb-2')}>Note</p>

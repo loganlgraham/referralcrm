@@ -28,16 +28,11 @@ import { Referral } from '@/models/referral';
 import { LenderMC } from '@/models/lender';
 import { User } from '@/models/user';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
-import {
-  renderAgentCloseEmail,
-  renderBorrowerCloseEmail,
-  renderPaymentSentEmail,
-} from '@/lib/email-templates/close-nps';
+import { renderPaymentSentEmail } from '@/lib/email-templates/close-nps';
 import { logReferralActivity } from '@/lib/server/activities';
 import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { resolveAuditActorId } from '@/lib/server/audit';
-import { buildReferralLink, getReferralAppBaseUrl } from '@/lib/referral-links';
-import { createNPSToken } from '@/lib/server/nps';
+import { buildReferralLink } from '@/lib/referral-links';
 import { resolveTerminationSnapshotUpdate } from '@/lib/server/terminated-deal-fee';
 import { dealStatusToDisplay } from '@/lib/format-notification-content';
 import { createAdminNotifications } from '@/lib/server/notifications';
@@ -985,6 +980,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     terminatedReason: parsed.data.terminatedReason ?? null,
     agentAttribution: isAgentOrigin ? null : normalizedAgentAttribution,
     usedAfc: usedAfcForCreate,
+    usedAfcAtClosing:
+      parsed.data.status === 'closed' &&
+      parsed.data.usedAfcConfirmedAtClosing === true &&
+      !isSellSide(resolvedSide) &&
+      typeof parsed.data.usedAfc === 'boolean'
+        ? parsed.data.usedAfc
+        : null,
     usedAssignedAgent: isAgentOrigin ? true : normalizedUsedAssignedAgent,
     netReferralFeePaidCents:
       isAgentOrigin || isOutsideAgent ? 0 : parsed.data.netReferralFeePaidCents ?? null,
@@ -1092,6 +1094,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     await reconcileClosingAdminTasks({
       referralId: referralForCreate._id.toString(),
       paymentId: payment._id.toString(),
+      newlyClosed: parsed.data.status === 'closed',
       actorId: session.user.id,
     }).catch((error) => {
       console.error('[Admin Tasks] Failed to reconcile closing tasks after deal creation:', error);
@@ -1178,7 +1181,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
   }
   const isAgentOrigin = referral?.origin === 'agent';
 
-  // Check if assigned agent has AGIT designation - skip automated emails if so
+  // AGIT deals do not collect referral fees.
   const assignedAgentDesignation = (referral?.assignedAgent as any)?.ahaDesignation ?? null;
   const hasAgitAgent = assignedAgentDesignation === 'AGIT';
 
@@ -1704,6 +1707,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     await reconcileClosingAdminTasks({
       referralId: referral._id.toString(),
       paymentId: payment._id.toString(),
+      newlyClosed: isClosingNow && !DEAL_TERMINAL_STATUSES.includes(previousStatus),
       actorId: session.user.id,
     }).catch((error) => {
       console.error('[Admin Tasks] Failed to reconcile closing tasks after deal update:', error);
@@ -1763,134 +1767,6 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
         channel: 'status',
         content: `Status changed from ${previousReferralStatus ?? 'Unknown'} to ${referral.status}`,
       });
-    }
-
-    // Send congratulatory emails when a deal is marked closed
-    // Skip all automated emails if AGIT agent is attached
-    const shouldSendClosedEmails = parsed.data.sendClosedEmails ?? false;
-    const sendAgentClosedCongrats = payment.usedAfc === true;
-    const shouldSendAgentNpsEmail = parsed.data.sendAgentNpsEmail ?? sendAgentClosedCongrats;
-    if (
-      isClosingNow &&
-      (shouldSendClosedEmails || shouldSendAgentNpsEmail) &&
-      !hasAgitAgent &&
-      isTransactionalEmailConfigured()
-    ) {
-      const usedAssignedAgent = payment.usedAssignedAgent ?? existingPayment.usedAssignedAgent ?? false;
-      const origin = getReferralAppBaseUrl();
-
-      try {
-        // Send closure emails only when the assigned agent handled the deal.
-        if (usedAssignedAgent && referral.assignedAgent) {
-          const agent = referral.assignedAgent as { _id?: any; name?: string; email?: string } | null;
-          const agentId = agent?._id?.toString();
-          
-          if (agentId) {
-            // Get full agent name from database if needed
-            const agentDoc = await Agent.findById(agentId)
-              .select('name')
-              .lean<{ name?: string } | null>();
-            const agentFullName = agentDoc?.name || agent?.name || 'this agent';
-            const borrowerEmail = referral.borrower?.email ?? null;
-
-            if (shouldSendClosedEmails && borrowerEmail) {
-              const borrowerFirstName = referral.borrower.firstName ||
-                (referral.borrower.name ? referral.borrower.name.split(' ')[0] : null) ||
-                'there';
-              const borrowerName = referral.borrower.name || referral.borrower.firstName || 'Client';
-
-              // Generate NPS token for agent survey
-              const agentSurveyToken = await createNPSToken({
-                paymentId: existingPayment._id.toString(),
-                referralId: referral._id.toString(),
-                type: 'agent',
-                targetId: agentId,
-                recipientEmail: borrowerEmail,
-                recipientName: borrowerName,
-                agentName: agentFullName,
-              });
-
-              const agentSurveyUrl = `${origin}/nps/agent?token=${agentSurveyToken}`;
-
-              const borrowerEmailContent = renderBorrowerCloseEmail({
-                borrowerFirstName,
-                agentName: agentFullName,
-                surveyUrl: agentSurveyUrl,
-              });
-              const borrowerSurveySent = await sendTransactionalEmail({
-                to: [borrowerEmail],
-                subject: 'Congrats on Your New Home!',
-                html: borrowerEmailContent.html,
-                text: borrowerEmailContent.text,
-              });
-              if (borrowerSurveySent === true) {
-                await logReferralActivity({
-                  referralId: referral._id,
-                  actorRole: session.user.role,
-                  actorId: session.user.id,
-                  channel: 'email',
-                  content: `Satisfaction rating survey emailed to borrower for feedback on ${agentFullName}.`,
-                });
-              }
-            }
-
-            if (agent?.email && sendAgentClosedCongrats && shouldSendAgentNpsEmail) {
-              const agentFirstName = agentFullName.split(' ')[0] || 'there';
-              const borrowerDisplayName = referral.borrower.name || referral.borrower.firstName || 'your client';
-              const lenderRef = referral.lender as { _id?: unknown } | null | undefined;
-              const lenderRawId = lenderRef?._id;
-              const lenderIdStr =
-                lenderRawId == null
-                  ? null
-                  : typeof lenderRawId === 'string'
-                    ? lenderRawId
-                    : typeof (lenderRawId as { toString?: () => string }).toString === 'function'
-                      ? (lenderRawId as { toString: () => string }).toString()
-                      : null;
-
-              let lenderSurveyUrl: string | null = null;
-              if (lenderIdStr) {
-                const lenderSurveyToken = await createNPSToken({
-                  paymentId: existingPayment._id.toString(),
-                  referralId: referral._id.toString(),
-                  type: 'lender',
-                  targetId: lenderIdStr,
-                  recipientEmail: agent.email,
-                  recipientName: agentFullName,
-                });
-                lenderSurveyUrl = `${origin}/nps/lender?token=${lenderSurveyToken}`;
-              }
-
-              const agentCloseEmail = renderAgentCloseEmail({
-                agentFirstName,
-                borrowerDisplayName,
-                lenderSurveyUrl,
-              });
-
-              const agentCloseSurveySent = await sendTransactionalEmail({
-                to: [agent.email],
-                subject: 'Congratulations on Your Closed Deal!',
-                html: agentCloseEmail.html,
-                text: agentCloseEmail.text,
-              });
-              if (agentCloseSurveySent === true && lenderSurveyUrl) {
-                const lenderPop = referral.lender as { name?: string | null } | null | undefined;
-                const lenderLabel = lenderPop?.name?.trim() || 'their mortgage consultant';
-                await logReferralActivity({
-                  referralId: referral._id,
-                  actorRole: session.user.role,
-                  actorId: session.user.id,
-                  channel: 'email',
-                  content: `Satisfaction rating survey emailed to agent for feedback on ${lenderLabel}.`,
-                });
-              }
-            }
-          }
-        }
-      } catch (error) {
-        console.error('Failed to send congratulatory emails:', error);
-        // Don't fail the request if congratulatory emails fail
-      }
     }
   }
 

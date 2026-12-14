@@ -96,8 +96,6 @@ export const updateStatusSchema = z.object({
   lostReason: z.enum(LOST_REASON_VALUES).nullable().optional(),
   terminateDeal: z.boolean().optional(),
   closingDate: z.string().optional(),
-  sendClosedEmails: z.boolean().optional(),
-  sendAgentNpsEmail: z.boolean().optional(),
   /** Buy-side client outcome: financing with AFC vs another lender. Sell-side forced false server-side. */
   usedAfc: z.boolean().optional(),
   contractDetails: z
@@ -245,7 +243,5 @@ export const paymentSchema = z.object({
         .transform((value) => value.toUpperCase()),
       z.null()
     ])
-    .optional(),
-  sendClosedEmails: z.boolean().optional(),
-  sendAgentNpsEmail: z.boolean().optional()
+    .optional()
 });

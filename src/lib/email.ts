@@ -1,3 +1,4 @@
+import { isSurveySandbox } from '@/lib/server/survey-sandbox';
 import { Resend } from 'resend';
 
 import { connectMongo } from '@/lib/mongoose';
@@ -63,7 +64,7 @@ function getResendClient(): Resend | null {
 }
 
 export function isTransactionalEmailConfigured(): boolean {
-  return hasResendConfiguration();
+  return isSurveySandbox() || hasResendConfiguration();
 }
 
 const delay = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -112,6 +113,15 @@ async function recordMessage(payload: EmailPayload, message: RecordedMessage): P
 export async function sendTransactionalEmailWithResult(
   payload: EmailPayload
 ): Promise<SendEmailResult> {
+  if (process.env.SURVEY_SANDBOX === '1') {
+    // Never fall through to a real transport when capture was requested.
+    if (!isSurveySandbox()) throw new Error('Survey capture requires the local fixture database.');
+    const db = await connectMongo();
+    const { insertedId } = await db.connection.collection('survey_inbox').insertOne({
+      to: payload.to, subject: payload.subject, text: payload.text, html: payload.html, sentAt: new Date(),
+    });
+    return { ok: true, id: String(insertedId), error: null, withheldTo: [], withheldCc: [], suppressed: false };
+  }
   const fromAddress = process.env.EMAIL_FROM;
   const client = getResendClient();
   if (!client || !fromAddress || payload.to.length === 0) {

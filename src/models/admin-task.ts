@@ -85,7 +85,8 @@ adminTaskSchema.index(
   { referralId: 1, ruleKey: 1, cycleKey: 1 },
   {
     unique: true,
-    partialFilterExpression: { ruleKey: { $exists: true, $ne: null } },
+    // Only generated tasks have a string rule. MongoDB rejects $ne in partial indexes.
+    partialFilterExpression: { ruleKey: { $type: 'string' } },
   }
 );
 

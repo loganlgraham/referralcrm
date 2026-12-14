@@ -15,6 +15,7 @@
     "test:api": "cross-env NODE_ENV=test TZ=America/Denver jest --config jest.api.config.ts",
     "test:e2e": "playwright test",
     "fixture:paired-fub": "tsx scripts/paired-fub-fixture-launcher.ts",
+    "survey:lab": "tsx scripts/survey-lab.ts",
     "seed": "tsx scripts/seed.ts",
     "send-auto-reminders": "tsx scripts/send-auto-update-reminders.ts",
     "migrate:fee-breakdown-documents": "tsx scripts/migrate-fee-breakdown-documents.ts"

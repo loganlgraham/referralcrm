@@ -12,6 +12,7 @@ import { buildGmailComposeUrl } from '@/utils/gmail';
 import { useAgentOptions } from '@/hooks/use-agent-options';
 import {
   confirmCloseStatusDate,
+  paymentClosingFields,
   confirmFeeBreakdownSend,
   confirmPaidStatusDate,
 } from '@/components/referrals/status-date-confirmation-toast';
@@ -174,6 +175,7 @@ const normalizeDeals = (deals: DealRecord[] | null | undefined): DealRecord[] =>
         receivedAmountCents: deal.receivedAmountCents ?? 0,
         createdAt: deal.createdAt ?? null,
         updatedAt: deal.updatedAt ?? null,
+        closingDate: deal.closingDate ?? null,
         paidDate: deal.paidDate ?? null,
         terminatedReason: (deal.terminatedReason as TerminatedReason | undefined) ?? null,
         agentAttribution: (deal.agentAttribution as AgentSelectValue | undefined) ?? '',
@@ -211,6 +213,7 @@ export function DealCard({
   onDealsChange,
 }: ReferralDealProps) {
   const router = useRouter();
+  const [closing, setClosing] = useState(false);
   const [deals, setDeals] = useState<DealRecord[]>(() => normalizeDeals(referral.payments));
   const { options: agentOptions, isLoading: loadingAgentOptions } = useAgentOptions(true);
   const agentNameMap = useMemo(() => new Map(agentOptions.map((agent) => [agent.id, agent.name])), [agentOptions]);
@@ -778,9 +781,7 @@ export function DealCard({
     return referral.referralFeeDueCents ?? 0;
   };
 
-  const handleStatusChange = (deal: DealRecord) => async (event: ChangeEvent<HTMLSelectElement>) => {
-    const selectEl = event.target;
-    const nextStatus = selectEl.value as DealStatus;
+  const handleStatusChange = async (deal: DealRecord, nextStatus: DealStatus) => {
     const previousStatus = getStatusForDeal(deal);
 
     const isPrimaryDeal = activeDealId ? deal._id === activeDealId : deals[0]?._id === deal._id;
@@ -788,64 +789,28 @@ export function DealCard({
 
     if (!isAgentOrigin && nextStatus !== 'terminated' && expectedAmountCents <= 0) {
       toast.error('Add contract details before updating deal status.');
-      selectEl.value = previousStatus;
       return;
     }
     
-    let closingDateIso: string | undefined;
-    let paidDateIso: string | undefined;
-    let sendClosedEmails = false;
-    let sendAgentNpsEmail = false;
-    let confirmedUsedAfc: boolean | undefined;
-
+    let details = null;
     if (nextStatus === 'closed') {
-      const usedAssignedAgent = deal.usedAssignedAgent ?? false;
-      const closeUsedAfc =
-        deal.side === 'sell' ? false : (afcMap[deal._id] ?? Boolean(deal.usedAfc));
-      const askUsedAfc = deal.side !== 'sell' && (viewerRole === 'admin' || viewerRole === 'agent');
-
-      if (viewerRole === 'admin' || viewerRole === 'agent') {
-        const confirmation = await confirmCloseStatusDate({
-          initialDateIso: deal.closingDate ?? null,
-          canSendClosedEmails: viewerRole === 'admin' ? usedAssignedAgent : false,
-          defaultSendClosedEmails: viewerRole === 'admin' ? usedAssignedAgent : false,
-          canSendAgentNpsEmail: viewerRole === 'admin' ? closeUsedAfc : false,
-          defaultSendAgentNpsEmail: viewerRole === 'admin' ? closeUsedAfc : false,
-          showEmailPreference: viewerRole === 'admin',
-          askUsedAfc,
-          defaultUsedAfc: closeUsedAfc,
-        });
-
-        if (!confirmation.confirmed) {
-          selectEl.value = previousStatus;
-          return;
-        }
-
-        closingDateIso = confirmation.closingDateIso;
-        sendClosedEmails =
-          viewerRole === 'admin' ? confirmation.sendClosedEmails : true;
-        sendAgentNpsEmail =
-          viewerRole === 'admin' ? confirmation.sendAgentNpsEmail : true;
-        if (askUsedAfc && typeof confirmation.usedAfc === 'boolean') {
-          confirmedUsedAfc = confirmation.usedAfc;
-        }
-
-        if (sendClosedEmails) {
-          toast.success('A referral rating email will be sent to the referral.');
-        }
-        if (sendAgentNpsEmail) {
-          toast.success('An MC NPS email will be sent to the agent.');
-        }
-      }
+      setClosing(true);
+      details = await confirmCloseStatusDate({
+        side: deal.side,
+        closingDate: deal.closingDate,
+        usedAfc: afcMap[deal._id] ?? deal.usedAfc,
+      });
+      setClosing(false);
+      if (!details) return;
     }
 
+    let paidDateIso: string | undefined;
     if (nextStatus === 'paid' && viewerRole === 'admin') {
       const confirmation = await confirmPaidStatusDate({
         initialDateIso: deal.paidDate ?? null,
       });
 
       if (!confirmation.confirmed) {
-        selectEl.value = previousStatus;
         return;
       }
 
@@ -861,7 +826,6 @@ export function DealCard({
         isAgentOrigin,
       });
       if (!confirmation.confirmed || !confirmation.resolvedStatus || !confirmation.terminatedReason) {
-        selectEl.value = previousStatus;
         return;
       }
       terminatedReasonForPatch = confirmation.terminatedReason;
@@ -873,23 +837,11 @@ export function DealCard({
     setSavingMap((prev) => ({ ...prev, [deal._id]: true }));
 
     try {
-      const payload: Record<string, unknown> = { id: deal._id, status: nextStatus, sendClosedEmails };
-
-      if (nextStatus === 'closed') {
-        payload.usedAfc =
-          deal.side === 'sell'
-            ? false
-            : typeof confirmedUsedAfc === 'boolean'
-              ? confirmedUsedAfc
-              : (afcMap[deal._id] ?? Boolean(deal.usedAfc));
-        if (deal.side !== 'sell' && typeof confirmedUsedAfc === 'boolean') {
-          payload.usedAfcConfirmedAtClosing = true;
-        }
-        payload.sendAgentNpsEmail = sendAgentNpsEmail;
-        if (closingDateIso) {
-          payload.closingDate = closingDateIso;
-        }
-      }
+      const payload: Record<string, unknown> = {
+        id: deal._id,
+        status: nextStatus,
+        ...(details ? paymentClosingFields(details) : {})
+      };
 
       if (nextStatus === 'paid' && paidDateIso) {
         payload.paidDate = paidDateIso;
@@ -939,7 +891,7 @@ export function DealCard({
               ? 0
               : (payload.expectedAmountCents as number | undefined) ?? expectedAmountCents;
           const nextClosingDate =
-            nextStatus === 'closed' ? closingDateIso ?? item.closingDate ?? null : item.closingDate;
+            details?.closingDate ?? item.closingDate;
           const nextPaidDate = nextStatus === 'paid' ? paidDateIso ?? item.paidDate ?? null : item.paidDate;
 
           return {
@@ -949,6 +901,7 @@ export function DealCard({
             receivedAmountCents: nextStatus === 'terminated' ? 0 : item.receivedAmountCents,
             terminatedReason: nextTerminatedReason,
             closingDate: nextClosingDate,
+            usedAfc: details?.usedAfc ?? item.usedAfc,
             paidDate: nextPaidDate,
             updatedAt,
           };
@@ -958,11 +911,10 @@ export function DealCard({
         return nextDeals;
       });
 
-      toast.success('Deal status saved');
+      if (nextStatus !== 'closed') toast.success('Deal status saved');
     } catch (error) {
       console.error(error);
       setStatusMap((prev) => ({ ...prev, [deal._id]: previousStatus }));
-      selectEl.value = previousStatus;
       toast.error(error instanceof Error ? error.message : 'Unable to update deal');
     } finally {
       setSavingMap((prev) => {
@@ -1460,9 +1412,9 @@ export function DealCard({
               Status
               <select
                 value={status}
-                onChange={handleStatusChange(deal)}
+                onChange={(event) => void handleStatusChange(deal, event.target.value as DealStatus)}
                 className="rounded border border-border px-3 py-1.5 text-sm text-foreground-muted"
-                disabled={isSaving || isDetailSaving}
+                disabled={isSaving || isDetailSaving || closing}
               >
                 {statusOptions.map((option) => (
                   <option key={option.value} value={option.value}>

@@ -139,7 +139,7 @@ export function AgentReferralList({ rows: initialRows, page, pageSize, total }: 
           throw new Error(message);
         }
 
-        toast.success(`${row.borrowerName} moved to ${getReferralStatusLabel(status)}.`);
+        if (status !== 'Closed') toast.success(`${row.borrowerName} moved to ${getReferralStatusLabel(status)}.`);
         return true;
       } catch (error) {
         setRows((current) =>
@@ -154,7 +154,6 @@ export function AgentReferralList({ rows: initialRows, page, pageSize, total }: 
     [markRowUpdated]
   );
 
-  /** Outcomes that need more than a status collect it in a toast before anything is written. */
   const postStatus = useCallback(
     async (row: ReferralRow, status: ReferralStatus): Promise<boolean> => {
       const side = row.viewerAssignedSide ?? undefined;
@@ -205,28 +204,11 @@ export function AgentReferralList({ rows: initialRows, page, pageSize, total }: 
       }
 
       if (status === 'Closed') {
-        const askUsedAfc = side !== 'sell';
-        const confirmation = await confirmCloseStatusDate({
-          initialDateIso: null,
-          canSendClosedEmails: false,
-          defaultSendClosedEmails: false,
-          canSendAgentNpsEmail: false,
-          defaultSendAgentNpsEmail: false,
-          showEmailPreference: false,
-          askUsedAfc,
-          defaultUsedAfc: true
+        const closing = await confirmCloseStatusDate({
+          ...row.closingDeal,
+          side: row.clientType === 'Seller' ? 'sell' : side,
         });
-        if (!confirmation.confirmed) {
-          return false;
-        }
-        return writeStatus(row, 'Closed', {
-          closingDate: confirmation.closingDateIso,
-          sendClosedEmails: true,
-          sendAgentNpsEmail: true,
-          ...(askUsedAfc && typeof confirmation.usedAfc === 'boolean'
-            ? { usedAfc: confirmation.usedAfc }
-            : {})
-        });
+        return closing ? writeStatus(row, status, closing) : false;
       }
 
       return writeStatus(row, status);

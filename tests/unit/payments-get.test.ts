@@ -110,10 +110,6 @@ jest.mock('@/lib/referral-links', () => ({
   getReferralAppBaseUrl: jest.fn(),
 }));
 
-jest.mock('@/lib/server/nps', () => ({
-  createNPSToken: jest.fn(),
-}));
-
 jest.mock('@/lib/server/notifications', () => ({
   createAdminNotifications: jest.fn(),
 }));

@@ -34,7 +34,7 @@ export function getAgentStatusChoices(current: ReferralStatus): ReferralStatus[]
 }
 
 /**
- * Statuses that open an input toast before anything is written. Bulk mode skips
+ * Statuses that need additional input before saving. Bulk mode skips
  * them so a run of referrals cannot stack prompts on top of each other.
  */
 export const AGENT_STATUSES_NEEDING_INPUT: ReferralStatus[] = [

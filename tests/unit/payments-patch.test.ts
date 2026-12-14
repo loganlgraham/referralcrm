@@ -4,10 +4,8 @@ import { connectMongo } from '@/lib/mongoose';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
 import { Agent } from '@/models/agent';
-import { createNPSToken } from '@/lib/server/nps';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
 import { createAdminNotifications } from '@/lib/server/notifications';
-import { getReferralAppBaseUrl } from '@/lib/referral-links';
 import { logReferralActivity } from '@/lib/server/activities';
 import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 
@@ -104,11 +102,6 @@ jest.mock('@/lib/server/notifications', () => ({
 
 jest.mock('@/lib/referral-links', () => ({
   buildReferralLink: jest.fn(),
-  getReferralAppBaseUrl: jest.fn(),
-}));
-
-jest.mock('@/lib/server/nps', () => ({
-  createNPSToken: jest.fn(),
 }));
 
 const mockedGetCurrentSession = getCurrentSession as jest.MockedFunction<typeof getCurrentSession>;
@@ -119,7 +112,6 @@ const mockedPaymentUpdateMany = Payment.updateMany as jest.Mock;
 const mockedReferralFindById = Referral.findById as jest.Mock;
 const mockedAgentFindOne = Agent.findOne as jest.Mock;
 const mockedAgentFindById = Agent.findById as jest.Mock;
-const mockedCreateNPSToken = createNPSToken as jest.MockedFunction<typeof createNPSToken>;
 const mockedIsTransactionalEmailConfigured = isTransactionalEmailConfigured as jest.MockedFunction<
   typeof isTransactionalEmailConfigured
 >;
@@ -127,7 +119,6 @@ const mockedSendTransactionalEmail = sendTransactionalEmail as jest.MockedFuncti
 const mockedCreateAdminNotifications = createAdminNotifications as jest.MockedFunction<
   typeof createAdminNotifications
 >;
-const mockedGetReferralAppBaseUrl = getReferralAppBaseUrl as jest.MockedFunction<typeof getReferralAppBaseUrl>;
 const mockedLogReferralActivity = logReferralActivity as jest.MockedFunction<typeof logReferralActivity>;
 const mockedReconcileClosingAdminTasks = jest.mocked(reconcileClosingAdminTasks);
 let referralDoc: any;
@@ -140,7 +131,6 @@ const makeRequest = (body: Record<string, unknown>) =>
 describe('Payments PATCH outside-agent normalization', () => {
   beforeEach(() => {
     jest.clearAllMocks();
-    mockedGetReferralAppBaseUrl.mockReturnValue('https://app.test');
     mockedConnectMongo.mockResolvedValue(undefined as any);
     mockedGetCurrentSession.mockResolvedValue({
       user: { id: 'admin-1', role: 'admin', name: 'Admin User' },
@@ -188,7 +178,6 @@ describe('Payments PATCH outside-agent normalization', () => {
         lean: jest.fn().mockResolvedValue({ name: 'Assigned Agent Full' }),
       }),
     });
-    mockedCreateNPSToken.mockResolvedValue('nps-token-1');
     mockedIsTransactionalEmailConfigured.mockReturnValue(false);
     mockedSendTransactionalEmail.mockResolvedValue(undefined as any);
     mockedPaymentFindByIdAndUpdate.mockResolvedValue({
@@ -215,6 +204,7 @@ describe('Payments PATCH outside-agent normalization', () => {
     expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith({
       referralId: 'ref-1',
       paymentId: 'pay-1',
+      newlyClosed: false,
       actorId: 'admin-1',
     });
     expect(mockedReconcileClosingAdminTasks.mock.invocationCallOrder[0]).toBeGreaterThan(
@@ -311,6 +301,9 @@ describe('Payments PATCH outside-agent normalization', () => {
 
     expect(response.status).toBe(200);
     expect(mockedCreateAdminNotifications).not.toHaveBeenCalled();
+    expect(mockedReconcileClosingAdminTasks).toHaveBeenCalledWith(
+      expect.objectContaining({ newlyClosed: true, paymentId: 'pay-1' })
+    );
   });
 
   it('rejects invalid property ZIP values on deal edits', async () => {
@@ -445,194 +438,46 @@ describe('Payments PATCH outside-agent normalization', () => {
     expect(mockedCreateAdminNotifications).toHaveBeenCalled();
   });
 
-  it('does not send agent close email when usedAfc is false', async () => {
-    mockedIsTransactionalEmailConfigured.mockReturnValueOnce(true);
-    mockedSendTransactionalEmail.mockResolvedValue(true);
-    mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({
-      _id: { toString: () => 'pay-1' },
-      status: 'closed',
-      usedAssignedAgent: true,
-      usedAfc: false,
-      createdAt: new Date('2026-03-05T10:00:00.000Z'),
-      updatedAt: new Date('2026-03-05T10:01:00.000Z'),
-      closingDate: new Date('2026-03-05T10:01:00.000Z'),
-    });
-
-    const response = await patchHandler(
-      makeRequest({
-        id: 'pay-1',
-        status: 'closed',
-        sendClosedEmails: true,
-        usedAfc: false,
-      })
-    );
-
-    expect(response.status).toBe(200);
-    expect(mockedSendTransactionalEmail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: ['borrower@example.com'],
-        subject: 'Congrats on Your New Home!',
-      })
-    );
-    expect(mockedSendTransactionalEmail).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: ['agent@example.com'],
-      })
-    );
-    expect(mockedLogReferralActivity).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: 'email',
-        content: 'Satisfaction rating survey emailed to borrower for feedback on Assigned Agent Full.',
-      })
-    );
-  });
-
-  it('does not send agent close email when updated payment omits usedAfc', async () => {
-    mockedIsTransactionalEmailConfigured.mockReturnValueOnce(true);
-    mockedSendTransactionalEmail.mockResolvedValue(true);
-    mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({
-      _id: { toString: () => 'pay-1' },
-      status: 'closed',
-      usedAssignedAgent: true,
-      createdAt: new Date('2026-03-05T10:00:00.000Z'),
-      updatedAt: new Date('2026-03-05T10:01:00.000Z'),
-      closingDate: new Date('2026-03-05T10:01:00.000Z'),
-    });
-
-    const response = await patchHandler(
-      makeRequest({
-        id: 'pay-1',
-        status: 'closed',
-        sendClosedEmails: true,
-      })
-    );
-
-    expect(response.status).toBe(200);
-    expect(mockedSendTransactionalEmail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: ['borrower@example.com'],
-        subject: 'Congrats on Your New Home!',
-      })
-    );
-    expect(mockedSendTransactionalEmail).not.toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: ['agent@example.com'],
-      })
-    );
-    expect(mockedLogReferralActivity).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: 'email',
-        content: 'Satisfaction rating survey emailed to borrower for feedback on Assigned Agent Full.',
-      })
-    );
-  });
-
-  it('still sends agent close email when usedAfc is true', async () => {
-    mockedIsTransactionalEmailConfigured.mockReturnValueOnce(true);
-    mockedSendTransactionalEmail.mockResolvedValue(true);
-    mockedCreateNPSToken.mockResolvedValueOnce('nps-agent-token');
-    mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({
-      _id: { toString: () => 'pay-1' },
-      status: 'closed',
-      usedAssignedAgent: true,
-      usedAfc: true,
-      createdAt: new Date('2026-03-05T10:00:00.000Z'),
-      updatedAt: new Date('2026-03-05T10:01:00.000Z'),
-      closingDate: new Date('2026-03-05T10:01:00.000Z'),
-    });
-
-    const response = await patchHandler(
-      makeRequest({
-        id: 'pay-1',
-        status: 'closed',
-        sendClosedEmails: true,
-        usedAfc: true,
-      })
-    );
-
-    expect(response.status).toBe(200);
-    expect(mockedSendTransactionalEmail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: ['borrower@example.com'],
-        subject: 'Congrats on Your New Home!',
-      })
-    );
-    expect(mockedSendTransactionalEmail).toHaveBeenCalledWith(
-      expect.objectContaining({
-        to: ['agent@example.com'],
-        subject: 'Congratulations on Your Closed Deal!',
-      })
-    );
-    expect(mockedCreateNPSToken).toHaveBeenCalledTimes(1);
-    const agentEmailCall = mockedSendTransactionalEmail.mock.calls.find(
-      (call) => call[0]?.to?.includes?.('agent@example.com')
-    );
-    expect(agentEmailCall?.[0]?.html).toBeDefined();
-    expect(String(agentEmailCall?.[0]?.html)).not.toContain('/nps/lender');
-    expect(mockedLogReferralActivity).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: 'email',
-        content: 'Satisfaction rating survey emailed to borrower for feedback on Assigned Agent Full.',
-      })
-    );
-  });
-
-  it('includes MC NPS link in agent close email when lender is set and usedAfc is true', async () => {
+  it.each([
+    { usedAfc: true, legacy: {} },
+    { usedAfc: true, legacy: { sendClosedEmails: true, sendAgentNpsEmail: true } },
+    { usedAfc: false, legacy: { sendClosedEmails: true } },
+  ])('saves the close without sending emails for %j', async ({ usedAfc, legacy }) => {
     referralDoc.lender = {
       _id: { toString: () => 'lender-1' },
       name: 'MC One',
       email: 'mc@example.com',
     };
-    mockedIsTransactionalEmailConfigured.mockReturnValueOnce(true);
-    mockedSendTransactionalEmail.mockResolvedValue(true);
-    mockedCreateNPSToken.mockResolvedValueOnce('nps-agent-token').mockResolvedValueOnce('nps-lender-token');
+    mockedIsTransactionalEmailConfigured.mockReturnValue(true);
+    const closingDate = '2026-03-05T07:00:00.000Z';
     mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({
       _id: { toString: () => 'pay-1' },
       status: 'closed',
       usedAssignedAgent: true,
-      usedAfc: true,
+      usedAfc,
       createdAt: new Date('2026-03-05T10:00:00.000Z'),
       updatedAt: new Date('2026-03-05T10:01:00.000Z'),
-      closingDate: new Date('2026-03-05T10:01:00.000Z'),
+      closingDate: new Date(closingDate),
     });
 
-    const response = await patchHandler(
-      makeRequest({
-        id: 'pay-1',
-        status: 'closed',
-        sendClosedEmails: true,
-        usedAfc: true,
-      })
-    );
+    const response = await patchHandler(makeRequest({
+      id: 'pay-1',
+      status: 'closed',
+      ...legacy,
+      closingDate,
+      usedAfc,
+      usedAfcConfirmedAtClosing: true,
+    }));
 
     expect(response.status).toBe(200);
-    expect(mockedCreateNPSToken).toHaveBeenCalledTimes(2);
-    expect(mockedCreateNPSToken).toHaveBeenNthCalledWith(
-      2,
-      expect.objectContaining({
-        type: 'lender',
-        targetId: 'lender-1',
-        recipientEmail: 'agent@example.com',
-      })
+    expect(mockedPaymentFindByIdAndUpdate).toHaveBeenCalledWith(
+      'pay-1',
+      expect.objectContaining({ closingDate, usedAfc, usedAfcAtClosing: usedAfc }),
+      { new: true }
     );
-    const agentEmailCall = mockedSendTransactionalEmail.mock.calls.find(
-      (call) => call[0]?.to?.includes?.('agent@example.com')
-    );
-    expect(String(agentEmailCall?.[0]?.html)).toContain(
-      'https://app.test/nps/lender?token=nps-lender-token'
-    );
-    expect(String(agentEmailCall?.[0]?.text)).toContain('/nps/lender?token=nps-lender-token');
-    expect(mockedLogReferralActivity).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: 'email',
-        content: 'Satisfaction rating survey emailed to borrower for feedback on Assigned Agent Full.',
-      })
-    );
-    expect(mockedLogReferralActivity).toHaveBeenCalledWith(
-      expect.objectContaining({
-        channel: 'email',
-        content: 'Satisfaction rating survey emailed to agent for feedback on MC One.',
-      })
+    expect(mockedSendTransactionalEmail).not.toHaveBeenCalled();
+    expect(mockedLogReferralActivity).not.toHaveBeenCalledWith(
+      expect.objectContaining({ channel: 'email' })
     );
   });
 

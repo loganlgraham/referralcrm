@@ -12,7 +12,7 @@ import { Types } from 'mongoose';
 
 const SLA_TIME_ZONE = 'America/Denver';
 import { getCurrentSession } from '@/lib/auth';
-import { ACTIVE_REFERRAL_STATUS_VALUES, normalizeReferralStatus } from '@/constants/referrals';
+import { ACTIVE_REFERRAL_STATUS_VALUES, REFERRAL_TIMELINE_VALUES, normalizeReferralStatus } from '@/constants/referrals';
 import { User } from '@/models/user';
 import { DEAL_STATUS_LABELS } from '@/constants/deals';
 import { Zip } from '@/models/zip';
@@ -21,6 +21,8 @@ import { mapDealStatusToReferralStatus } from '@/lib/server/referral-deal-status
 import { computeCohortCloseRate } from '@/lib/server/dashboard-math';
 import { type DealStatus } from '@/constants/deals';
 import { resolveAgentSideForReferral, pickPrimarySideForReferral } from '@/lib/server/referral-sides';
+import { referralSurveyCoverage } from '@/lib/server/referral-survey-coverage';
+import { parseSurveyStatus } from '@/lib/survey-status';
 import { mergeClosedStatusQuery } from '@/lib/server/merge-closed-status-query';
 import { displayLoanFileNumber } from '@/utils/loan-file-number';
 import { resolveNeedsUpdate } from '@/utils/sla-insights';
@@ -28,6 +30,7 @@ import { parseNetworkList, type NetworkOption } from '@/utils/network-filter';
 import {
   isNoteVisibleTo,
   resolveLastActivity,
+  type ReferralClosingDeal,
   type ReferralCounterparty,
   type ReferralLastActivity,
   type ReferralLatestDeal
@@ -41,23 +44,12 @@ import {
 
 export { mergeClosedStatusQuery };
 
-interface GetReferralsParams {
-  session: Session | null;
+interface GetReferralsParams extends FilterQueryParams {
   page?: number;
   pageSize?: number;
   fetchAll?: boolean;
-  status?: string | null;
-  mc?: string | null;
-  agent?: string | null;
-  zip?: string | null;
-  /** Comma-separated network list, e.g. `AHA,AHA_OOS`. */
-  ahaBucket?: string | null;
-  agentReferrals?: 'yes' | 'no' | null;
-  search?: string | null;
-  timeline?: string | null;
   sortBy?: string | null;
   sortDirection?: 'asc' | 'desc' | null;
-  maxStageReached?: string | null;
 }
 
 interface PopulatedAgent {
@@ -135,6 +127,7 @@ interface ReferralListItem {
   referredAt?: string | null;
   lastActivity?: ReferralLastActivity | null;
   latestDeal?: ReferralLatestDeal | null;
+  closingDeal?: ReferralClosingDeal;
   counterparty?: ReferralCounterparty | null;
 }
 
@@ -213,8 +206,10 @@ interface FilterQueryParams {
   zip?: string | null;
   search?: string | null;
   ahaBucket?: string | null;
-  agentReferrals?: string | null;
+  agentReferrals?: 'yes' | 'no' | null;
   maxStageReached?: string | null;
+  surveyStatus?: string | null;
+  timeline?: string | null;
 }
 
 async function buildReferralFilterQuery(
@@ -236,6 +231,10 @@ async function buildReferralFilterQuery(
   if (status) {
     const statuses = status.split(',').map((s) => s.trim()).filter(Boolean);
     query.status = statuses.length === 1 ? statuses[0] : { $in: statuses };
+  }
+
+  if (params.timeline && REFERRAL_TIMELINE_VALUES.some((value) => value === params.timeline)) {
+    query.timeline = params.timeline === 'not_specified' ? { $in: ['not_specified', null] } : params.timeline;
   }
 
   if (maxStageReached) {
@@ -463,59 +462,15 @@ async function buildReferralFilterQuery(
   return { query, empty: false };
 }
 
-export async function getReferrals(params: GetReferralsParams) {
-  const {
-    session,
-    page = 1,
-    pageSize,
-    fetchAll = false,
-    status,
-    mc,
-    agent,
-    zip,
-    ahaBucket,
-    agentReferrals,
-    search,
-    timeline,
-    sortBy,
-    sortDirection,
-    maxStageReached
-  } = params;
-  await connectMongo();
-  
-  const validPageSizes = [20, 25, 50, 100];
-  const effectivePageSize = pageSize && validPageSizes.includes(pageSize) ? pageSize : 25;
-  const shouldPaginate = !fetchAll;
-  const effectivePage = shouldPaginate ? page : 1;
-
-  const { query, empty } = await buildReferralFilterQuery({
-    session,
-    status,
-    mc,
-    agent,
-    zip,
-    search,
-    ahaBucket,
-    agentReferrals,
-    maxStageReached
-  });
-
-  if (empty) {
-    return {
-      items: [],
-      total: 0,
-      page: effectivePage,
-      pageSize: shouldPaginate ? effectivePageSize : 0,
-    };
-  }
-
+// List pagination and previous/next navigation must operate on the same referral IDs.
+async function resolveReferralListFilters(query: Record<string, unknown>, params: FilterQueryParams) {
+  const { status } = params;
   const statusFilters = status
     ? status.split(',').map((value) => value.trim()).filter(Boolean)
     : [];
   const includesClosedStatus = statusFilters.includes('Closed');
 
-  const paymentMatch = buildPaymentMatchFromQuery(query);
-  let closedDealPaymentMatch = paymentMatch;
+  let closedDealPaymentMatch = buildPaymentMatchFromQuery(query);
   let referralQueryFilter: Record<string, unknown> = query;
 
   if (includesClosedStatus) {
@@ -560,6 +515,41 @@ export async function getReferrals(params: GetReferralsParams) {
   if (!('status' in activeQuery)) {
     activeQuery.status = { $in: ACTIVE_REFERRAL_STATUS_VALUES };
   }
+
+  const surveyStatus = params.session?.user?.role === 'admin' ? parseSurveyStatus(params.surveyStatus) : null;
+  const survey = surveyStatus ? await referralSurveyCoverage(referralQueryFilter, surveyStatus) : null;
+  if (survey) {
+    const idFilter = { $in: survey.referralIds };
+    referralQueryFilter = { ...referralQueryFilter, _id: idFilter };
+    closedDealPaymentMatch['referral._id'] = idFilter;
+    activeQuery._id = idFilter;
+  }
+
+  return { referralQueryFilter, closedDealPaymentMatch, activeQuery, surveyCoverage: survey?.coverage };
+}
+
+export async function getReferrals(params: GetReferralsParams) {
+  const { session, page = 1, pageSize, fetchAll = false, sortBy, sortDirection } = params;
+  await connectMongo();
+
+  const validPageSizes = [20, 25, 50, 100];
+  const effectivePageSize = pageSize && validPageSizes.includes(pageSize) ? pageSize : 25;
+  const shouldPaginate = !fetchAll;
+  const effectivePage = shouldPaginate ? page : 1;
+
+  const { query, empty } = await buildReferralFilterQuery(params);
+
+  if (empty) {
+    return {
+      items: [],
+      total: 0,
+      page: effectivePage,
+      pageSize: shouldPaginate ? effectivePageSize : 0,
+    };
+  }
+
+  const { referralQueryFilter, closedDealPaymentMatch, activeQuery, surveyCoverage } =
+    await resolveReferralListFilters(query, params);
 
   const sortObject = getSortObject(sortBy, sortDirection);
   let viewerAgentId: string | null = null;
@@ -644,10 +634,11 @@ export async function getReferrals(params: GetReferralsParams) {
   };
   const paymentDocs = await Payment.find({ referralId: { $in: referralIds } })
     .sort({ createdAt: -1 })
-    .select('referralId status side usedAfc usedAssignedAgent agentAttribution closingDate createdAt')
+    .select('referralId status side agentId usedAfc usedAssignedAgent agentAttribution closingDate createdAt')
     .lean<
       {
         referralId: Types.ObjectId;
+        agentId?: Types.ObjectId | null;
         status?: string | null;
         side?: 'buy' | 'sell' | null;
         usedAfc?: boolean | null;
@@ -686,9 +677,24 @@ export async function getReferrals(params: GetReferralsParams) {
 
   // Payments arrive sorted newest-first, so the first entry per referral wins.
   const latestDealByReferralId = new Map<string, ReferralLatestDeal>();
+  const agentDealsBySide = new Map<string, ReferralClosingDeal>();
 
   paymentDocs.forEach((payment) => {
     const referralId = payment.referralId.toString();
+    // Match the payment selected by the agent's status update, even when the
+    // newest payment on the referral belongs to a different side or agent.
+    if (
+      viewerAgentId && payment.agentId?.toString() === viewerAgentId && payment.side &&
+      payment.usedAssignedAgent === true && payment.agentAttribution !== 'OUTSIDE_AGENT'
+    ) {
+      const key = `${referralId}:${payment.side}`;
+      if (!agentDealsBySide.has(key)) {
+        agentDealsBySide.set(key, {
+          closingDate: payment.closingDate ? new Date(payment.closingDate).toISOString() : null,
+          usedAfc: payment.side === 'buy' ? payment.usedAfc : undefined,
+        });
+      }
+    }
     if (latestDealByReferralId.has(referralId) || !payment.status) {
       return;
     }
@@ -872,6 +878,9 @@ export async function getReferrals(params: GetReferralsParams) {
         latestDeal: hideTerminatedDealPresentationForAgent
           ? null
           : latestDealByReferralId.get(item._id.toString()) ?? null,
+        closingDeal: viewerAssignedSide && !hideTerminatedDealPresentationForAgent
+          ? agentDealsBySide.get(`${item._id}:${viewerAssignedSide}`)
+          : undefined,
         counterparty: item.lender
           ? {
               name: item.lender.name,
@@ -882,6 +891,7 @@ export async function getReferrals(params: GetReferralsParams) {
       } as ReferralListItem;
     }),
     total,
+    surveyCoverage,
     page: effectivePage,
     pageSize: shouldPaginate ? effectivePageSize : total,
     summary: {
@@ -1210,33 +1220,20 @@ export async function getReferralById(id: string) {
 
 export async function getAdjacentReferralIds(
   currentId: string,
-  params: {
-    session: Session | null;
-    status?: string | null;
-    mc?: string | null;
-    agent?: string | null;
-    zip?: string | null;
-    search?: string | null;
-    ahaBucket?: string | null;
-    agentReferrals?: string | null;
-    sortBy?: string | null;
-    sortDirection?: 'asc' | 'desc' | null;
-    maxStageReached?: string | null;
-  }
+  params: GetReferralsParams
 ): Promise<{ prevId: string | null; nextId: string | null }> {
-  const { session, status, mc, agent, zip, search, ahaBucket, agentReferrals, sortBy, sortDirection, maxStageReached } = params;
+  const { sortBy, sortDirection } = params;
   await connectMongo();
 
-  const { query, empty } = await buildReferralFilterQuery({
-    session, status, mc, agent, zip, search, ahaBucket, agentReferrals, maxStageReached,
-  });
+  const { query, empty } = await buildReferralFilterQuery(params);
 
   if (empty) {
     return { prevId: null, nextId: null };
   }
 
   const sortObject = getSortObject(sortBy, sortDirection);
-  const ids = await Referral.find(query)
+  const { referralQueryFilter } = await resolveReferralListFilters(query, params);
+  const ids = await Referral.find(referralQueryFilter)
     .sort(sortObject)
     .select('_id')
     .lean<{ _id: Types.ObjectId }[]>();

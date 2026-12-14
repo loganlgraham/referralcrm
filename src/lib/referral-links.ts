@@ -1,3 +1,4 @@
+import { isSurveySandbox } from '@/lib/server/survey-sandbox';
 import { createHmac, timingSafeEqual } from 'crypto';
 
 const FALLBACK_APP_BASE_URL = 'https://referrio.app';
@@ -12,6 +13,7 @@ const normalizeBaseUrl = (value?: string | null): string | null => {
 };
 
 export const getReferralAppBaseUrl = (): string => {
+  if (isSurveySandbox()) return process.env.NEXTAUTH_URL!;
   const configuredBaseUrl =
     normalizeBaseUrl(process.env.REFERRAL_APP_URL) ||
     normalizeBaseUrl(process.env.NEXTAUTH_URL) ||

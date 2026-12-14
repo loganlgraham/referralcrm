@@ -36,6 +36,7 @@ import { buildGmailComposeUrl } from '@/utils/gmail';
 import { calculateTimelineDaysRemaining, formatTimelineCountdown } from '@/utils/timeline-countdown';
 import { mapDealStatusToReferralStatusDisplay } from '@/lib/latest-deal-referral-status';
 import type {
+  ReferralClosingDeal,
   ReferralCounterparty,
   ReferralLastActivity,
   ReferralLatestDeal
@@ -100,6 +101,7 @@ export interface ReferralRow {
   referredAt?: string | null;
   lastActivity?: ReferralLastActivity | null;
   latestDeal?: ReferralLatestDeal | null;
+  closingDeal?: ReferralClosingDeal;
   counterparty?: ReferralCounterparty | null;
 }
 
@@ -130,7 +132,7 @@ interface StatusSelectProps {
   defaultSide?: 'buy' | 'sell';
   side?: 'buy' | 'sell';
   compact?: boolean;
-  roleMode?: TableMode;
+  closingDeal?: ReferralClosingDeal;
   borrowerName?: string;
   /** Agent-created (agent→AFC) referrals collect no referral fee. */
   isAgentOrigin?: boolean;
@@ -175,7 +177,7 @@ function StatusSelect({
   dealStatusLabel,
   defaultSide = 'buy',
   side,
-  roleMode,
+  closingDeal,
   borrowerName = 'this referral',
   isAgentOrigin = false,
   onStatusResolved,
@@ -219,10 +221,7 @@ function StatusSelect({
     });
   };
 
-  const handleChange = async (event: React.ChangeEvent<HTMLSelectElement>) => {
-    const nextStatus = event.target.value as ReferralStatus;
-    let closingDateIso: string | undefined;
-
+  const handleChange = async (nextStatus: ReferralStatus) => {
     if (nextStatus === 'Under Contract') {
       openUnderContractDealModal();
       return;
@@ -284,26 +283,14 @@ function StatusSelect({
       return;
     }
 
-    let closedUsedAfc: boolean | undefined;
-    if (nextStatus === 'Closed' && roleMode === 'agent') {
-      const askUsedAfc = side !== 'sell';
-      const confirmation = await confirmCloseStatusDate({
-        initialDateIso: null,
-        canSendClosedEmails: false,
-        defaultSendClosedEmails: false,
-        canSendAgentNpsEmail: false,
-        defaultSendAgentNpsEmail: false,
-        showEmailPreference: false,
-        askUsedAfc,
-        defaultUsedAfc: true,
-      });
-      if (!confirmation.confirmed) {
-        applyResolvedStatus(value);
+    let details = null;
+    if (nextStatus === 'Closed') {
+      resetLostPanel();
+      setLoading(true);
+      details = await confirmCloseStatusDate({ ...closingDeal, side: side ?? defaultSide });
+      if (!details) {
+        setLoading(false);
         return;
-      }
-      closingDateIso = confirmation.closingDateIso;
-      if (askUsedAfc && typeof confirmation.usedAfc === 'boolean') {
-        closedUsedAfc = confirmation.usedAfc;
       }
     }
 
@@ -319,10 +306,7 @@ function StatusSelect({
           source: 'referral_table',
           side,
           terminatedReason: null,
-          closingDate: closingDateIso,
-          sendClosedEmails: nextStatus === 'Closed' && roleMode === 'agent',
-          sendAgentNpsEmail: nextStatus === 'Closed' && roleMode === 'agent',
-          ...(typeof closedUsedAfc === 'boolean' ? { usedAfc: closedUsedAfc } : {}),
+          ...details,
         })
       });
 
@@ -347,7 +331,7 @@ function StatusSelect({
         applyResolvedStatus(nextStatus);
       }
       if (payload?.pairedHandoff && !payload.pairedHandoff.sent) toast.warning(payload.pairedHandoff.message);
-      else toast.success(payload?.pairedHandoff?.message ?? 'Referral status updated');
+      else if (nextStatus !== 'Closed') toast.success(payload?.pairedHandoff?.message ?? 'Referral status updated');
       router.refresh();
     } catch (error) {
       console.error(error);
@@ -362,7 +346,7 @@ function StatusSelect({
     <div className="space-y-1">
       <select
         value={status}
-        onChange={handleChange}
+        onChange={(event) => void handleChange(event.target.value as ReferralStatus)}
         disabled={loading}
         className="w-full rounded-lg border border-border bg-surface-raised px-2 py-1 text-sm text-foreground-muted shadow-sm focus:border-ring focus:outline-none focus:ring-2 focus:ring-ring/25"
       >
@@ -638,7 +622,7 @@ function NoteComposer({
 }
 
 function AgentStatusCell({ row }: { row: ReferralRow }) {
-  const assignedSide = row.viewerAssignedSide ?? 'buy';
+  const assignedSide = row.viewerAssignedSide ?? (row.clientType === 'Seller' ? 'sell' : 'buy');
   if (row.clientType === 'Both') {
     const assignedStatus = (assignedSide === 'sell' ? row.sellStatus : row.buyStatus) ?? row.status;
     // Reset the editor when its saved status changes, but keep edits during unrelated row updates.
@@ -659,7 +643,7 @@ function AgentStatusCell({ row }: { row: ReferralRow }) {
       dealStatusLabel={row.dealStatusLabel ?? null}
       side={row.viewerAssignedSide ?? undefined}
       defaultSide={assignedSide}
-      roleMode="agent"
+      closingDeal={row.closingDeal}
       borrowerName={row.borrowerName}
       isAgentOrigin={row.origin === 'agent'}
     />
@@ -693,8 +677,8 @@ function AgentBothStatusCell({
           value={assignedStatus}
           defaultSide={assignedSide}
           side={assignedSide}
+          closingDeal={row.closingDeal}
           compact
-          roleMode="agent"
           borrowerName={row.borrowerName}
           isAgentOrigin={isAgentOrigin}
           onStatusResolved={setAssignedStatus}

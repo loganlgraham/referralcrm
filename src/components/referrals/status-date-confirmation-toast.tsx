@@ -7,27 +7,101 @@ import { closingDateInputToIso, operationalClosingDay } from '@/lib/closing-day'
 import { inputFieldClasses } from '@/components/ui/input';
 import {
   openPromptToast,
-  promptToastCheckboxClasses,
-  promptToastCheckLabelClasses,
   promptToastRadioClasses,
   promptToastRadioLabelClasses,
-  promptToastWarningClasses,
   PromptToastCard,
   PromptToastField,
   PromptToastFieldset
 } from '@/components/referrals/prompt-toast-shell';
 
-type CloseStatusConfirmationOptions = {
-  initialDateIso?: string | null;
-  canSendClosedEmails: boolean;
-  defaultSendClosedEmails?: boolean;
-  canSendAgentNpsEmail?: boolean;
-  defaultSendAgentNpsEmail?: boolean;
-  showEmailPreference?: boolean;
-  /** Ask whether the client financed with AFC (buy-side only). */
-  askUsedAfc?: boolean;
-  defaultUsedAfc?: boolean;
+type ClosingOptions = {
+  side?: 'buy' | 'sell' | null;
+  closingDate?: string | null;
+  usedAfc?: boolean | null;
 };
+
+export type ClosingDetails = {
+  closingDate: string;
+  usedAfc?: boolean;
+};
+
+export function paymentClosingFields({ closingDate, usedAfc }: ClosingDetails) {
+  return {
+    closingDate,
+    usedAfc: usedAfc ?? false,
+    usedAfcConfirmedAtClosing: usedAfc !== undefined
+  };
+}
+
+function ClosingDateForm({
+  side,
+  closingDate,
+  usedAfc,
+  onConfirm
+}: ClosingOptions & {
+  onConfirm: (result: ClosingDetails | null) => void;
+}) {
+  const [date, setDate] = useState(() => operationalClosingDay(closingDate) ?? operationalClosingDay(new Date()) ?? '');
+  const [financing, setFinancing] = useState(usedAfc ?? null);
+  const isPurchase = side !== 'sell';
+
+  return (
+    <PromptToastCard
+      title="Confirm close date"
+      description="Select the closing date before marking this deal as closed."
+      submitLabel="Confirm"
+      onCancel={() => onConfirm(null)}
+      onSubmit={() => {
+        if (!date || (isPurchase && financing === null)) return;
+        const details = { closingDate: closingDateInputToIso(date) };
+        onConfirm(isPurchase && financing !== null ? { ...details, usedAfc: financing } : details);
+      }}
+    >
+      <PromptToastField label="Closing date">
+        <input
+          autoFocus
+          required
+          type="date"
+          value={date}
+          onChange={(event) => setDate(event.target.value)}
+          className={cn(inputFieldClasses, 'text-numeric')}
+        />
+      </PromptToastField>
+      {isPurchase && (
+        <PromptToastFieldset legend="Is this client financing with AFC?">
+          <label className={promptToastRadioLabelClasses}>
+            <input
+              type="radio"
+              name="usedAfcClose"
+              required
+              checked={financing === true}
+              onChange={() => setFinancing(true)}
+              className={promptToastRadioClasses}
+            />
+            Yes — financing with AFC
+          </label>
+          <label className={promptToastRadioLabelClasses}>
+            <input
+              type="radio"
+              name="usedAfcClose"
+              required
+              checked={financing === false}
+              onChange={() => setFinancing(false)}
+              className={promptToastRadioClasses}
+            />
+            No — financing with another lender
+          </label>
+        </PromptToastFieldset>
+      )}
+    </PromptToastCard>
+  );
+}
+
+export const confirmCloseStatusDate = (options: ClosingOptions): Promise<ClosingDetails | null> =>
+  openPromptToast<ClosingDetails | null>(
+    (finalize) => <ClosingDateForm {...options} onConfirm={finalize} />,
+    null
+  );
 
 type PaidStatusConfirmationOptions = {
   initialDateIso?: string | null;
@@ -35,14 +109,6 @@ type PaidStatusConfirmationOptions = {
 
 type SendFeeBreakdownConfirmationOptions = {
   message: string;
-};
-
-export type CloseStatusConfirmationResult = {
-  confirmed: boolean;
-  closingDateIso?: string;
-  sendClosedEmails: boolean;
-  sendAgentNpsEmail: boolean;
-  usedAfc?: boolean;
 };
 
 export type PaidStatusConfirmationResult = {
@@ -53,22 +119,6 @@ export type PaidStatusConfirmationResult = {
 export type SendFeeBreakdownConfirmationResult = {
   confirmed: boolean;
   additionalCcRecipients?: string[];
-};
-
-type ConfirmationKind = 'closed' | 'paid';
-
-type DateConfirmationResult = {
-  confirmed: boolean;
-  dateIso?: string;
-  sendClosedEmails: boolean;
-  sendAgentNpsEmail: boolean;
-  usedAfc?: boolean;
-};
-
-const CANCELLED_DATE_CONFIRMATION: DateConfirmationResult = {
-  confirmed: false,
-  sendClosedEmails: false,
-  sendAgentNpsEmail: false
 };
 
 const EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
@@ -90,68 +140,29 @@ const dateInputToIso = (dateValue: string): string => {
   return new Date(year, month - 1, day).toISOString();
 };
 
-interface DateConfirmationFormProps {
-  kind: ConfirmationKind;
-  initialDateIso?: string | null;
-  canSendClosedEmails: boolean;
-  defaultSendClosedEmails: boolean;
-  canSendAgentNpsEmail: boolean;
-  defaultSendAgentNpsEmail: boolean;
-  showEmailPreference: boolean;
-  askUsedAfc: boolean;
-  defaultUsedAfc: boolean;
-  onCancel: () => void;
-  onConfirm: (result: DateConfirmationResult) => void;
-}
-
-function DateConfirmationForm({
-  kind,
+function PaidDateForm({
   initialDateIso,
-  canSendClosedEmails,
-  defaultSendClosedEmails,
-  canSendAgentNpsEmail,
-  defaultSendAgentNpsEmail,
-  showEmailPreference,
-  askUsedAfc,
-  defaultUsedAfc,
-  onCancel,
   onConfirm
-}: DateConfirmationFormProps) {
-  const [selectedDate, setSelectedDate] = useState(() => kind === 'closed'
-    ? operationalClosingDay(initialDateIso) ?? operationalClosingDay(new Date()) ?? ''
-    : toDateInputValue(initialDateIso));
-  const [sendClosedEmails, setSendClosedEmails] = useState(defaultSendClosedEmails);
-  const [sendAgentNpsEmail, setSendAgentNpsEmail] = useState(defaultSendAgentNpsEmail);
-  const [usedAfc, setUsedAfc] = useState(defaultUsedAfc);
-
-  const isClose = kind === 'closed';
+}: PaidStatusConfirmationOptions & {
+  onConfirm: (result: PaidStatusConfirmationResult) => void;
+}) {
+  const [selectedDate, setSelectedDate] = useState(() => toDateInputValue(initialDateIso));
 
   return (
     <PromptToastCard
-      title={isClose ? 'Confirm close date' : 'Confirm paid date'}
-      description={
-        isClose
-          ? 'Select the closing date before marking this deal as closed.'
-          : 'Select the paid date before marking this deal as paid.'
-      }
+      title="Confirm paid date"
+      description="Select the paid date before marking this deal as paid."
       submitLabel="Confirm"
-      onCancel={onCancel}
+      onCancel={() => onConfirm({ confirmed: false })}
       onSubmit={() => {
         if (!selectedDate) {
           toast.error('Select a date to continue.');
           return;
         }
-
-        onConfirm({
-          confirmed: true,
-          dateIso: isClose ? closingDateInputToIso(selectedDate) : dateInputToIso(selectedDate),
-          sendClosedEmails: isClose ? sendClosedEmails : false,
-          sendAgentNpsEmail: isClose ? sendAgentNpsEmail : false,
-          usedAfc: askUsedAfc ? usedAfc : undefined
-        });
+        onConfirm({ confirmed: true, paidDateIso: dateInputToIso(selectedDate) });
       }}
     >
-      <PromptToastField label={isClose ? 'Closing date' : 'Paid date'}>
+      <PromptToastField label="Paid date">
         <input
           autoFocus
           type="date"
@@ -160,140 +171,17 @@ function DateConfirmationForm({
           className={cn(inputFieldClasses, 'text-numeric')}
         />
       </PromptToastField>
-
-      {isClose && askUsedAfc ? (
-        <PromptToastFieldset
-          legend="Is this client financing with AFC?"
-          description="Helps keep the client outcome accurate for your partnership view."
-        >
-          <label className={promptToastRadioLabelClasses}>
-            <input
-              type="radio"
-              name="usedAfcClose"
-              checked={usedAfc}
-              onChange={() => setUsedAfc(true)}
-              className={promptToastRadioClasses}
-            />
-            Yes — financing with AFC
-          </label>
-          <label className={promptToastRadioLabelClasses}>
-            <input
-              type="radio"
-              name="usedAfcClose"
-              checked={!usedAfc}
-              onChange={() => setUsedAfc(false)}
-              className={promptToastRadioClasses}
-            />
-            No — financing with another lender
-          </label>
-        </PromptToastFieldset>
-      ) : null}
-
-      {isClose && showEmailPreference && canSendClosedEmails ? (
-        <label className={promptToastCheckLabelClasses}>
-          <input
-            type="checkbox"
-            checked={sendClosedEmails}
-            onChange={(event) => setSendClosedEmails(event.target.checked)}
-            className={promptToastCheckboxClasses}
-          />
-          <span>Send a congratulations email to the referral to rate their agent.</span>
-        </label>
-      ) : null}
-
-      {isClose && showEmailPreference && !canSendClosedEmails ? (
-        <p className={promptToastWarningClasses}>
-          Referral rating email will not be sent because the assigned agent is not marked as used.
-        </p>
-      ) : null}
-
-      {isClose && showEmailPreference && canSendAgentNpsEmail ? (
-        <label className={promptToastCheckLabelClasses}>
-          <input
-            type="checkbox"
-            checked={sendAgentNpsEmail}
-            onChange={(event) => setSendAgentNpsEmail(event.target.checked)}
-            className={promptToastCheckboxClasses}
-          />
-          <span>Send MC NPS email to the agent.</span>
-        </label>
-      ) : null}
     </PromptToastCard>
   );
 }
 
-const openDateConfirmationToast = (options: {
-  kind: ConfirmationKind;
-  initialDateIso?: string | null;
-  canSendClosedEmails?: boolean;
-  defaultSendClosedEmails?: boolean;
-  showEmailPreference?: boolean;
-  canSendAgentNpsEmail?: boolean;
-  defaultSendAgentNpsEmail?: boolean;
-  askUsedAfc?: boolean;
-  defaultUsedAfc?: boolean;
-}): Promise<DateConfirmationResult> =>
-  openPromptToast<DateConfirmationResult>(
-    (finalize) => (
-      <DateConfirmationForm
-        kind={options.kind}
-        initialDateIso={options.initialDateIso}
-        canSendClosedEmails={Boolean(options.canSendClosedEmails)}
-        defaultSendClosedEmails={options.defaultSendClosedEmails ?? false}
-        canSendAgentNpsEmail={Boolean(options.canSendAgentNpsEmail)}
-        defaultSendAgentNpsEmail={options.defaultSendAgentNpsEmail ?? false}
-        showEmailPreference={options.showEmailPreference ?? true}
-        askUsedAfc={Boolean(options.askUsedAfc)}
-        defaultUsedAfc={options.defaultUsedAfc ?? true}
-        onCancel={() => finalize(CANCELLED_DATE_CONFIRMATION)}
-        onConfirm={finalize}
-      />
-    ),
-    CANCELLED_DATE_CONFIRMATION
-  );
-
-export const confirmCloseStatusDate = async (
-  options: CloseStatusConfirmationOptions
-): Promise<CloseStatusConfirmationResult> => {
-  const showEmailPreference = options.showEmailPreference ?? true;
-  const result = await openDateConfirmationToast({
-    kind: 'closed',
-    initialDateIso: options.initialDateIso,
-    canSendClosedEmails: showEmailPreference ? options.canSendClosedEmails : false,
-    defaultSendClosedEmails: showEmailPreference
-      ? options.defaultSendClosedEmails ?? options.canSendClosedEmails
-      : false,
-    canSendAgentNpsEmail: showEmailPreference ? options.canSendAgentNpsEmail : false,
-    defaultSendAgentNpsEmail: showEmailPreference
-      ? options.defaultSendAgentNpsEmail ?? options.canSendAgentNpsEmail
-      : false,
-    showEmailPreference,
-    askUsedAfc: options.askUsedAfc,
-    defaultUsedAfc: options.defaultUsedAfc ?? true,
-  });
-
-  return {
-    confirmed: result.confirmed,
-    closingDateIso: result.dateIso,
-    sendClosedEmails: result.sendClosedEmails,
-    sendAgentNpsEmail: result.sendAgentNpsEmail,
-    usedAfc: result.usedAfc,
-  };
-};
-
-export const confirmPaidStatusDate = async (
+export const confirmPaidStatusDate = (
   options: PaidStatusConfirmationOptions
-): Promise<PaidStatusConfirmationResult> => {
-  const result = await openDateConfirmationToast({
-    kind: 'paid',
-    initialDateIso: options.initialDateIso,
-  });
-
-  return {
-    confirmed: result.confirmed,
-    paidDateIso: result.dateIso,
-  };
-};
+): Promise<PaidStatusConfirmationResult> =>
+  openPromptToast<PaidStatusConfirmationResult>(
+    (finalize) => <PaidDateForm initialDateIso={options.initialDateIso} onConfirm={finalize} />,
+    { confirmed: false }
+  );
 
 function FeeBreakdownConfirmationForm({
   message,

@@ -41,6 +41,8 @@ jest.mock('@/models/referral', () => ({
   },
 }));
 
+jest.mock('@/models/nps-token', () => ({ NPSToken: { find: jest.fn() } }));
+
 jest.mock('@/models/payment', () => ({
   Payment: {
     find: jest.fn(),

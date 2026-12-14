@@ -742,7 +742,7 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
           }
         );
         void mutate(activityFeedKey);
-        toast.success('Deal stage updated');
+        if (nextStatus !== 'closed') toast.success('Deal stage updated');
         return true;
       } catch (error) {
         console.error(error);
@@ -1635,6 +1635,7 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
         <ReferralHeader
           referral={headerReferral}
           viewerRole={viewerRole}
+          deals={referralDeals}
           latestDealStatus={latestDealReferralStatuses.overall}
           latestBuyDealStatus={latestDealReferralStatuses.buy}
           latestSellDealStatus={latestDealReferralStatuses.sell}

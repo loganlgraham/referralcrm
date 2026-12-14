@@ -5,6 +5,7 @@ import type { ReactNode } from 'react';
 import { ContactAssignment, type Contact } from '@/components/referrals/contact-assignment';
 import { IntroEmailsAction } from '@/components/referrals/intro-emails-action';
 import { useRequestUpdate } from '@/components/referrals/request-update-button';
+import { SendSurveys } from '@/components/referrals/send-surveys';
 import { AutoReminderToggle } from '@/components/referrals/auto-reminder-toggle';
 import { RailCard, RailDivided } from '@/components/referrals/referral-rail';
 
@@ -116,6 +117,7 @@ export function TeamCard({
             type="mc"
             contact={mcContact}
             canAssign={canAssignMc}
+            preferredMcAgentId={isAdmin && referral.origin === 'agent' ? buySideContact?.id : null}
             onContactChange={onMcContactChange}
             pendingHelper={pendingMcHelper}
           />
@@ -134,6 +136,9 @@ export function TeamCard({
               secondaryAction={requestUpdate.trigger}
               statusSlot={
                 <>
+                  {referral.origin !== 'agent' && referral.assignedAgent?.ahaDesignation !== 'AGIT' && (
+                    <SendSurveys key={referralId} referralId={referralId} />
+                  )}
                   {requestUpdate.statusLine}
                   {requestUpdate.modal}
                 </>

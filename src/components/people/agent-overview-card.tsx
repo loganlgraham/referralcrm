@@ -308,10 +308,16 @@ export function AgentOverviewCard({
         </div>
         <div>
           {isAdmin ? (
-            <AgentNpsEditor
-              agentId={agent._id}
-              initialScore={typeof agent.npsScore === 'number' ? agent.npsScore : null}
-            />
+            <>
+              <AgentNpsEditor
+                agentId={agent._id}
+                initialScore={typeof agent.npsScore === 'number' ? agent.npsScore : null}
+              />
+              <div className="mt-2 flex flex-wrap gap-x-3 text-xs font-medium text-primary">
+                <Link className="hover:underline" href={`/feedback?agentId=${agent._id}&days=all`}>View feedback</Link>
+                <Link className="hover:underline" href={`/feedback?agentId=${agent._id}&view=relationships`}>MC partnerships</Link>
+              </div>
+            </>
           ) : (
             <>
               <p className="text-eyebrow text-foreground-subtle">NPS Score</p>
