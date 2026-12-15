@@ -44,9 +44,23 @@ jest.mock('@/lib/server/mock-fub-send', () => ({ sendNewOosIntakeToFub: jest.fn(
 
 jest.mock('@/models/referral', () => ({
   Referral: {
+    find: jest.fn(() => ({ select: () => ({ sort: () => ({ lean: async () => [] }) }) })),
     findOne: jest.fn(),
     exists: jest.fn(),
     create: jest.fn()
+  }
+}));
+
+jest.mock('@/lib/server/inbound-lock', () => ({
+  acquireInboundLock: async () => jest.fn()
+}));
+
+jest.mock('@/models/inbound-duplicate-review', () => ({
+  InboundDuplicateReview: {
+    exists: async () => null,
+    findById: () => ({ lean: async () => null }),
+    create: async (review: unknown) => review,
+    updateOne: jest.fn(),
   }
 }));
 
@@ -54,6 +68,7 @@ jest.mock('@/models/inbound-referral-message', () => ({ InboundReferralMessage: 
 
 jest.mock('@/models/lender', () => ({
   LenderMC: {
+    findOne: () => ({ select: () => ({ lean: async () => null }) }),
     find: jest.fn()
   }
 }));
@@ -87,7 +102,8 @@ jest.mock('@/lib/server/referral-notes-cleanup', () => ({
 }));
 
 jest.mock('@/lib/server/notifications', () => ({
-  createAdminNotifications: jest.fn()
+  createAdminNotifications: jest.fn(),
+  createDuplicateNotifications: jest.fn()
 }));
 
 const mockedConnectMongo = connectMongo as jest.MockedFunction<typeof connectMongo>;
@@ -338,6 +354,32 @@ describe('POST /api/inbound-email', () => {
       referralId: 'ref-1',
       trigger: 'referral.created'
     });
+  });
+
+  it.each(['aha', 'ahaoos'])('holds %s duplicates out of new referral processing even without an MC', async channel => {
+    mockResendInboundFetch([
+      'First: Jules', 'Last: Lee', 'Email: Jules Lee <Jules+House@Example.test>',
+      'Phone: 303-555-0103', 'ZipLookingIn: 80202', 'LoanNumber: 10000000001',
+    ].join('\n'), false, { to: [`import+${channel}@referrio.app`] });
+    (Referral.find as jest.Mock).mockReturnValueOnce({
+      select: () => ({ sort: () => ({ lean: async () => [{
+        _id: 'original', borrower: { name: 'Jules Lee' }, loanFileNumber: '10000000001',
+      }] }) }),
+    });
+    const body = JSON.stringify({ type: 'email.received', data: { email_id: 'resend-email-1' } });
+    const response = await postHandler(makeWebhookRequest(body, signBody(body, 'inbound-secret')));
+    expect(response.status).toBe(202);
+    expect(Referral.find).toHaveBeenCalledWith({
+      deletedAt: null, 'borrower.email': expect.any(RegExp),
+    });
+    const pattern = (Referral.find as jest.Mock).mock.calls[0][0]['borrower.email'];
+    expect(pattern.test('  jules+house@example.TEST  ')).toBe(true);
+    expect(pattern.test('julesshouse@example.test')).toBe(false);
+    expect(response).toMatchObject({ body: { status: 'pending_review' } });
+    expect(mockedReferralCreate).not.toHaveBeenCalled();
+    expect(mockedCreateAdminNotifications).not.toHaveBeenCalled();
+    expect(mockedGenerateAndReconcileAdminTasks).not.toHaveBeenCalled();
+    expect(mockedSendTransactionalEmail).not.toHaveBeenCalled();
   });
 
   it('handles Resend receiving API response wrapped in data', async () => {

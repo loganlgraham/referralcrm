@@ -5,6 +5,9 @@ import { Types } from 'mongoose';
 import { connectMongo } from '@/lib/mongoose';
 import { Referral } from '@/models/referral';
 import { InboundReferralMessage } from '@/models/inbound-referral-message';
+import { InboundDuplicateReview } from '@/models/inbound-duplicate-review';
+import { checkInboundDuplicate } from '@/lib/server/inbound-duplicates';
+import { acquireInboundLock } from '@/lib/server/inbound-lock';
 import { uploadEmailAttachment } from '@/lib/server/gcs';
 import { sendTransactionalEmail } from '@/lib/email';
 import {
@@ -597,7 +600,10 @@ function parseInboundReferralFields(fields: Record<string, string>): ParsedInbou
   const lastName = (fields.last || fields.lastname || '').trim();
   const combinedName = [firstName, lastName].filter(Boolean).join(' ').trim();
   const borrowerName = (combinedName || fields.fullname || '').trim();
-  const borrowerEmail = (fields.borroweremail || fields.email || '').trim().toLowerCase();
+  const emailLabel = (fields.borroweremail || fields.email || '').trim().toLowerCase();
+  // Forwarded contact cards can wrap the address in a display name or mailto link.
+  const borrowerEmail = emailLabel.match(/<(?:mailto:)?([^<>\s]+@[^<>\s]+)>$/)?.[1]
+    ?? emailLabel.replace(/^mailto:/, '');
   const borrowerPhone = normalizeInboundPhone((fields.phone || fields.borrowerphone || '').trim());
   const estimatedPriceCents = parseCurrencyToCents(
     (fields.estimatedprice || fields.estimatedpurchaseprice || fields.price || '').trim()
@@ -634,7 +640,7 @@ function parseInboundReferralFields(fields: Record<string, string>): ParsedInbou
   const notes = (fields.notes || '').trim();
   const coborrowerNoteBlock = buildCoborrowerNoteBlock(fields);
   const mcValue = (fields.mc || fields.source || '').trim();
-  const rawLoanDigits = (fields.loannumber || fields.loannum || '').replace(/\D+/g, '');
+  const rawLoanDigits = (fields.loannumber || fields.loanfilenumber || fields.loannum || '').replace(/\D+/g, '');
   const loanFileNumber = rawLoanDigits.slice(0, 11);
   const clientTypeRaw = (fields.dealtype || '').toLowerCase();
   const clientType: 'Seller' | 'Buyer' = clientTypeRaw.includes('sell') ? 'Seller' : 'Buyer';
@@ -871,8 +877,12 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   } }, { upsert: true, new: true }).select('referralId').lean<{ referralId: Types.ObjectId }>();
   if (!intake) throw new Error('Could not save the intake email.');
 
-  const existingReferral = await Referral.findOne({ 'inboundEmail.messageId': email.messageId }).select('_id');
-  if (existingReferral) {
+  // A replay of a held email has no referral. Stop it before another attachment upload.
+  const [existingReferral, handledReview] = await Promise.all([
+    Referral.findOne({ 'inboundEmail.messageId': email.messageId }).select('_id'),
+    InboundDuplicateReview.exists({ _id: intake.referralId, processedAt: { $ne: null } }),
+  ]);
+  if (existingReferral || handledReview) {
     return NextResponse.json({ status: 'duplicate' }, { status: 202 });
   }
 
@@ -1050,9 +1060,14 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         subject: email.subject
       }
     };
+    const release = await acquireInboundLock(borrowerEmail || email.messageId);
     let referral;
     let duplicateLoanNumber = false;
     try {
+      const duplicateStatus = await checkInboundDuplicate(referralData, mcValue);
+      if (duplicateStatus) {
+        return NextResponse.json({ status: duplicateStatus }, { status: 202 });
+      }
       referral = await Referral.create(referralData);
     } catch (error) {
       const duplicate = error as {code?: number; keyPattern?: Record<string, number>};
@@ -1065,6 +1080,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         loanFileNumber: undefined,
         notes: [...referralData.notes, {authorRole:'system', authorName:'Inbound Email Import', content:review}],
       });
+    } finally {
+      await release();
     }
 
     // Only the delivery that created this referral may start the push. Mixed AHA/OOS

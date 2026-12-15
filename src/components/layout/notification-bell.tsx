@@ -46,8 +46,10 @@ export function NotificationBell({ session, inverted = false }: NotificationBell
     count: number;
     notifications: Notification[];
   }>(isAdmin && isOpen ? LIST_URL : null, fetcher, {
-    revalidateOnFocus: false,
-    dedupingInterval: COUNT_POLL_MS,
+    // Another admin or an MC can resolve a duplicate while this bell is closed.
+    revalidateOnFocus: true,
+    refreshInterval: COUNT_POLL_MS,
+    dedupingInterval: 2_000,
   });
 
   if (!isAdmin) {

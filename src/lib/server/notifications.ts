@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { formatNotificationContent } from '@/lib/format-notification-content';
+import { InboundDuplicateReview } from '@/models/inbound-duplicate-review';
 import { Notification } from '@/models/notification';
 import { User } from '@/models/user';
 
@@ -22,6 +23,26 @@ interface CreateNotificationParams {
   actorRole: string;
   actorName: string;
   content: string;
+}
+
+// A retry can finish a partially delivered batch without resetting anyone's read state.
+// Let failures reach the sender so it can retry instead of losing an admin decision.
+export async function createDuplicateNotifications({
+  duplicateReviewId,
+  type,
+  ...details
+}: Omit<CreateNotificationParams, 'type'> & {
+  duplicateReviewId: Types.ObjectId | string;
+  type: 'duplicate_referral' | 'agent_reassignment_requested';
+}): Promise<void> {
+  const admins = await User.find({ role: 'admin' }).select('_id').lean();
+  await Promise.all(admins.map(({ _id }) =>
+    Notification.updateOne(
+      { userId: _id, duplicateReviewId, type },
+      { $setOnInsert: details },
+      { upsert: true }
+    )
+  ));
 }
 
 /**
@@ -165,6 +186,7 @@ interface NotificationLean {
   _id: Types.ObjectId;
   userId: Types.ObjectId;
   type: string;
+  duplicateReviewId?: Types.ObjectId;
   referralId: Types.ObjectId;
   borrowerName: string;
   actorRole: string;
@@ -182,19 +204,44 @@ export async function getNotifications(
   limit: number = 50
 ): Promise<any[]> {
   try {
-    const notifications = await Notification.find({
-      userId: new Types.ObjectId(userId),
-    })
+    const recipient = new Types.ObjectId(userId);
+    const notifications = await Notification.find({ userId: recipient })
       .sort({ createdAt: -1 })
       .limit(limit)
       .lean<NotificationLean[]>();
+
+    // Reading an alert does not decide the review. Also include unresolved duplicates
+    // that have fallen outside the normal bell window, scoped to this admin's alerts.
+    const recentIds = new Set(notifications
+      .filter((n) => n.type === 'duplicate_referral' && n.duplicateReviewId)
+      .map((n) => String(n.duplicateReviewId)));
+    const reviews = await InboundDuplicateReview.find({
+      $or: [{ status: 'pending' }, { _id: { $in: [...recentIds] } }],
+    }).select('status').lean<{ _id: Types.ObjectId; status: string }[]>();
+    const statuses = new Map(reviews.map((review) => [String(review._id), review.status]));
+    const olderPendingIds = reviews
+      .filter((review) => review.status === 'pending' && !recentIds.has(String(review._id)))
+      .map((review) => review._id);
+    if (olderPendingIds.length > 0) {
+      const older = await Notification.find({
+        userId: recipient,
+        type: 'duplicate_referral',
+        duplicateReviewId: { $in: olderPendingIds },
+      }).sort({ createdAt: -1 }).lean<NotificationLean[]>();
+      notifications.push(...older);
+    }
 
     return notifications.map((notification) => ({
       ...notification,
       _id: notification._id.toString(),
       userId: notification.userId.toString(),
       referralId: notification.referralId.toString(),
-      content: formatNotificationContent(notification.content),
+      duplicateReviewId: notification.duplicateReviewId?.toString(),
+      duplicateStatus: notification.type === 'duplicate_referral'
+        ? statuses.get(String(notification.duplicateReviewId))
+        : undefined,
+      // A borrower address may itself contain a status word such as "paid".
+      content: notification.duplicateReviewId ? notification.content : formatNotificationContent(notification.content),
     }));
   } catch (error) {
     console.error('Failed to get notifications:', error);

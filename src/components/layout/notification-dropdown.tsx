@@ -2,9 +2,10 @@
 
 import { RefObject, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
+import Link from 'next/link';
 import { useRouter } from 'next/navigation';
 import { formatDistanceToNow } from 'date-fns';
-import { buttonClasses } from '@/components/ui/button';
+import { Button, buttonClasses } from '@/components/ui/button';
 
 export interface Notification {
   _id: string;
@@ -17,8 +18,12 @@ export interface Notification {
     | 'nps_survey_completed'
     | 'checkin_no_response_24h'
     | 'referral_created'
+    | 'duplicate_referral'
+    | 'agent_reassignment_requested'
     | 'fee_breakdown_confirmed'
     | 'fee_breakdown_disputed';
+  duplicateReviewId?: string;
+  duplicateStatus?: 'pending' | 'accepted' | 'rejected' | 'reassignment_requested';
   referralId: string;
   borrowerName: string;
   actorRole: string;
@@ -37,6 +42,70 @@ interface NotificationDropdownProps {
 
 const PANEL_MARGIN = 8;
 
+function DuplicateReview({
+  reviewId, status, onClose, onChanged,
+}: {
+  reviewId: string;
+  status: Notification['duplicateStatus'];
+  onClose: () => void;
+  onChanged: (status?: 'accepted' | 'rejected') => void;
+}) {
+  const [saving, setSaving] = useState<'accept' | 'reject' | null>(null);
+  const [error, setError] = useState('');
+  const decide = async (decision: 'accept' | 'reject') => {
+    if (saving || status !== 'pending') return;
+    setSaving(decision);
+    setError('');
+    const fallback = 'Could not confirm your decision. Please try again.';
+    try {
+      const response = await fetch(`/api/admin/inbound-duplicates/${reviewId}`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ decision }),
+      });
+      const result = await response.json();
+      if (!response.ok || (result.status !== 'accepted' && result.status !== 'rejected')) {
+        setError(result.error || fallback);
+        onChanged();
+        return;
+      }
+      onChanged(result.status);
+    } catch {
+      setError(fallback);
+      onChanged();
+    } finally {
+      setSaving(null);
+    }
+  };
+
+  return (
+    <div className="pb-3 pl-14 pr-4 text-xs text-foreground-muted">
+      {status === 'pending' ? (
+        <>
+          <p>Accepting creates a new referral and counts as a transfer. Rejecting keeps only the original, including any loan number update.</p>
+          <div className="mt-2 grid grid-cols-2 gap-2">
+            <Button disabled={!!saving} loading={saving === 'accept'} onClick={() => decide('accept')}>
+              Accept
+            </Button>
+            <Button variant="secondary" disabled={!!saving} loading={saving === 'reject'} onClick={() => decide('reject')}>
+              Reject
+            </Button>
+          </div>
+          {error && <p role="alert" className="mt-2 text-danger">{error}</p>}
+        </>
+      ) : (
+        <p role="status">
+          {status === 'accepted' && (
+            <>Accepted. <Link className="underline" href={`/referrals/${reviewId}`} onClick={onClose}>Open new referral</Link></>
+          )}
+          {status === 'rejected' && 'Rejected. Original referral kept.'}
+          {status === 'reassignment_requested' && 'New agent requested. Original referral kept.'}
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function NotificationDropdown({
   notifications: initialNotifications,
   onClose,
@@ -46,6 +115,7 @@ export function NotificationDropdown({
   const router = useRouter();
   const dropdownRef = useRef<HTMLDivElement>(null);
   const [notifications, setNotifications] = useState<Notification[]>(initialNotifications);
+  const [pendingOnly, setPendingOnly] = useState(false);
   const [markingAllRead, setMarkingAllRead] = useState(false);
   const [mounted, setMounted] = useState(false);
   const [position, setPosition] = useState<{ top: number; left: number; width: number } | null>(null);
@@ -86,6 +156,8 @@ export function NotificationDropdown({
   }, [anchorRef]);
 
   const unreadCount = notifications.filter((n) => n.readAt == null).length;
+  const pending = notifications.filter((n) => n.type === 'duplicate_referral' && n.duplicateStatus === 'pending');
+  const visible = pendingOnly && pending.length ? pending : notifications;
 
   // Update local state when initialNotifications changes
   useEffect(() => {
@@ -199,6 +271,10 @@ export function NotificationDropdown({
         return '⚠️';
       case 'referral_created':
         return '🔔';
+      case 'duplicate_referral':
+        return '📋';
+      case 'agent_reassignment_requested':
+        return '👤';
       case 'fee_breakdown_confirmed':
         return '💵';
       case 'fee_breakdown_disputed':
@@ -219,9 +295,10 @@ export function NotificationDropdown({
       style={{
         top: position?.top ?? -9999,
         left: position?.left ?? -9999,
-        width: position?.width
+        width: position?.width,
+        maxHeight: `calc(100dvh - ${(position?.top ?? 0) + PANEL_MARGIN}px)`,
       }}
-      className="fixed z-[100] rounded-lg border border-border bg-surface-raised shadow-raised"
+      className="fixed z-[100] flex flex-col rounded-lg border border-border bg-surface-raised shadow-raised"
     >
       <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
         <h3 className="text-sm font-semibold text-foreground">Notifications</h3>
@@ -241,45 +318,75 @@ export function NotificationDropdown({
         ) : null}
       </div>
 
-      <div className="max-h-96 overflow-y-auto">
+      {pending.length > 0 && (
+        <button
+          type="button"
+          className="border-b border-border bg-surface-muted px-4 py-2 text-left text-sm font-medium text-primary hover:underline"
+          onClick={() => setPendingOnly(!pendingOnly)}
+        >
+          {pendingOnly ? 'Show all notifications' : `Review duplicates (${pending.length})`}
+        </button>
+      )}
+      <div className="max-h-96 min-h-0 overflow-y-auto">
         {notifications.length === 0 ? (
           <div className="px-4 py-8 text-center">
             <p className="text-sm text-foreground-subtle">No notifications</p>
           </div>
         ) : (
           <div className="divide-y divide-border">
-            {notifications.map((notification) => (
-              <button
-                key={notification._id}
-                type="button"
-                onClick={() => handleNotificationClick(notification._id, notification.referralId)}
-                className="w-full px-4 py-3 text-left transition hover:bg-surface-muted"
-              >
-                <div className="flex items-start gap-3">
-                  <span className="text-xl">{getNotificationIcon(notification.type)}</span>
-                  <div className="flex-1 overflow-hidden">
-                    <div className="flex items-center gap-2">
-                      {notification.readAt == null && (
-                        <span
-                          className="inline-block h-2 w-2 rounded-full bg-danger"
-                          aria-label="Unread notification"
-                        />
-                      )}
-                      <p className={`text-sm font-semibold hover:underline ${notification.readAt == null ? 'text-primary' : 'text-foreground-muted'}`}>
-                        {notification.borrowerName}
+            {visible.map((notification) => (
+              <div key={notification._id}>
+                <button
+                  type="button"
+                  onClick={() => handleNotificationClick(notification._id, notification.referralId)}
+                  className="w-full px-4 py-3 text-left transition hover:bg-surface-muted"
+                >
+                  <div className="flex items-start gap-3">
+                    <span className="text-xl">{getNotificationIcon(notification.type)}</span>
+                    <div className="min-w-0 flex-1 break-words">
+                      <div className="flex items-center gap-2">
+                        {notification.readAt == null && (
+                          <span
+                            className="inline-block h-2 w-2 rounded-full bg-danger"
+                            aria-label="Unread notification"
+                          />
+                        )}
+                        <p className={`text-sm font-semibold hover:underline ${notification.readAt == null ? 'text-primary' : 'text-foreground-muted'}`}>
+                          {notification.borrowerName}
+                        </p>
+                      </div>
+                      <p className={`mt-1 text-sm ${notification.readAt == null ? 'text-foreground' : 'text-foreground-subtle'}`}>
+                        {notification.content}
+                      </p>
+                      <p className="mt-1 text-xs text-foreground-subtle">
+                        {formatDistanceToNow(new Date(notification.createdAt), {
+                          addSuffix: true,
+                        })}
+                        {notification.type === 'duplicate_referral' && (
+                          <span className="ml-2 underline">View original referral</span>
+                        )}
                       </p>
                     </div>
-                    <p className={`mt-1 text-sm ${notification.readAt == null ? 'text-foreground' : 'text-foreground-subtle'}`}>
-                      {notification.content}
-                    </p>
-                    <p className={`mt-1 text-xs ${notification.readAt == null ? 'text-foreground-subtle' : 'text-foreground-subtle'}`}>
-                      {formatDistanceToNow(new Date(notification.createdAt), {
-                        addSuffix: true,
-                      })}
-                    </p>
                   </div>
-                </div>
-              </button>
+                </button>
+                {notification.type === 'duplicate_referral' && notification.duplicateReviewId && notification.duplicateStatus && (
+                  <DuplicateReview
+                    reviewId={notification.duplicateReviewId}
+                    status={notification.duplicateStatus}
+                    onClose={onClose}
+                    onChanged={(status) => {
+                      if (status) {
+                        setNotifications((prev) => prev.map((n) => n._id === notification._id
+                          ? { ...n, duplicateStatus: status, readAt: n.readAt ?? new Date().toISOString() }
+                          : n
+                        ));
+                        router.refresh();
+                      }
+                      onNotificationsChanged?.();
+                    }}
+                  />
+                )}
+              </div>
             ))}
           </div>
         )}
