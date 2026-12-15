@@ -5,6 +5,7 @@ import { ProfileForm } from '@/components/forms/profile-form';
 import { AgentAdminEditor } from '@/components/people/agent-admin-editor';
 import { AgentRoutingBio } from '@/components/people/agent-routing-bio';
 import { AgentRoutingProfile } from '@/components/people/agent-routing-profile';
+import { routingFactKey } from '@/lib/routing-preview/types';
 
 const endpoint = '/api/agents/agent-1/routing-profile';
 const profile = { bio: 'Experienced with wells.', version: 2, facts: [] };
@@ -12,7 +13,7 @@ const note = { kind: 'strength', source: 'admin', side: 'both', detail: 'Some ex
 const deal = {
   kind: 'deal', source: 'screenshot', side: 'buy', city: 'Aurora', zip: '80013',
   date: '2026-02-23', price: 440000, loan: 'FHA',
-};
+} as const;
 const originalFetch = global.fetch;
 const request = jest.fn();
 const mockRefresh = jest.fn();
@@ -32,10 +33,10 @@ function reply(body: unknown, status = 200) {
   request.mockResolvedValueOnce({ ok: status < 400, status, json: async () => body });
 }
 
-function showAdmin(defaultOpen = true) {
+function showAdmin(defaultOpen = true, agentName = 'Avery Example') {
   render(
     <SWRConfig value={{ provider: () => new Map() }}>
-      <AgentRoutingProfile agentId="agent-1" agentName="Avery Example" defaultOpen={defaultOpen} />
+      <AgentRoutingProfile agentId="agent-1" agentName={agentName} defaultOpen={defaultOpen} />
     </SWRConfig>,
   );
 }
@@ -174,6 +175,71 @@ it('accepts screenshot paste and upload, rejects oversized images and omits imag
   await screen.findByText('Approved entries (1)');
   expectRequest(2, endpoint, 'PATCH', { version: 2, facts: [deal] });
   expect(screen.queryByAltText('Selected transaction screenshot')).toBeNull();
+});
+
+async function reviewScreenshot() {
+  const file = new File(['abc'], 'table.png', { type: 'image/png' });
+  fireEvent.paste(await screen.findByLabelText('Routing notes'), { clipboardData: { files: [file] } });
+  await waitFor(() => expect(screen.getByRole('button', { name: 'Analyze screenshot' })).toBeEnabled());
+  click('Analyze screenshot');
+  await screen.findByText('Review suggestions');
+}
+
+const mismatch = {
+  facts: [deal],
+  warnings: ['Check the highlighted deals. Approve only those that belong to Alexa Elliot.'],
+  agentWarnings: { [routingFactKey(deal)]: 'Screenshot lists Alex Elliot as the buyer’s agent.' },
+  suggestedProfile: { id: 'other', name: 'Alex Elliot' },
+};
+
+it('keeps mismatched deals on the selected profile through edits and saves only the approved data', async () => {
+  const corrected = { ...deal, price: 445000 };
+  reply(profile);
+  reply({ ...mismatch, facts: [deal, { ...deal, price: 430000 }] });
+  reply({ ...profile, facts: [corrected] });
+  showAdmin(true, 'Alexa Elliot');
+  await reviewScreenshot();
+  expect(screen.getByText(/Screenshot lists Alex Elliot/)).toBeVisible();
+  expect(screen.getByRole('link', { name: /Open Alex Elliot/ })).toBeVisible();
+  fireEvent.click(screen.getByLabelText('Include suggestion 1'));
+  expect(screen.getByRole('button', { name: 'Approve selected' })).toBeEnabled();
+  fireEvent.click(screen.getByLabelText('Include suggestion 1'));
+  fireEvent.click(screen.getByLabelText('Include suggestion 2'));
+  fireEvent.click(screen.getAllByRole('button', { name: 'Edit' })[0]);
+  fireEvent.change(screen.getByLabelText('Sale price'), { target: { value: '$445k' } });
+  expect(screen.getByText(/Screenshot lists Alex Elliot/)).toBeVisible();
+  expect(request).toHaveBeenCalledTimes(2);
+  click('Approve for Alexa Elliot');
+  await screen.findByText('Approved entries (1)');
+  expectRequest(2, endpoint, 'PATCH', { version: 2, facts: [corrected] });
+  expect(screen.queryByText(/Screenshot lists Alex Elliot/)).toBeNull();
+});
+
+it('lets the admin cancel a mismatched upload without saving or switching profiles', async () => {
+  reply(profile);
+  reply(mismatch);
+  showAdmin(true, 'Alexa Elliot');
+  await reviewScreenshot();
+  expect(screen.getByRole('button', { name: 'Approve for Alexa Elliot' })).toBeEnabled();
+  click('Cancel');
+  expect(screen.getByText('Approved entries (0)')).toBeVisible();
+  expect(screen.queryByText(/Alex Elliot/)).toBeNull();
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
+it('lets the admin supply a missing transaction side without inventing one', async () => {
+  reply(profile);
+  reply({ facts: [], pendingDeals: [{ ...deal, side: null }], warnings: ['Confirm the transaction side.'] });
+  const corrected = { ...deal, side: 'sell' };
+  reply({ ...profile, facts: [corrected] });
+  showAdmin();
+  await reviewScreenshot();
+  expect(screen.getByLabelText('Side')).toHaveValue('');
+  expect(screen.getByRole('button', { name: 'Approve for Avery Example' })).toBeDisabled();
+  fireEvent.change(screen.getByLabelText('Side'), { target: { value: 'sell' } });
+  click('Approve for Avery Example');
+  await screen.findByText('Approved entries (1)');
+  expectRequest(2, endpoint, 'PATCH', { version: 2, facts: [corrected] });
 });
 
 it('corrects existing deals, preserves the other entries and allows removal', async () => {

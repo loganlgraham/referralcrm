@@ -2,7 +2,7 @@ import { zodResponseFormat } from 'openai/helpers/zod';
 import Papa from 'papaparse';
 import sharp from 'sharp';
 import { z } from 'zod';
-import { routingFactSchema, type RoutingFact } from '@/lib/routing-preview/types';
+import { routingFactSchema, type RoutingFact, type ScreenshotReview } from '@/lib/routing-preview/types';
 import { routingCoverage } from '@/lib/server/routing-coverage';
 import { splitCoverageList } from '@/lib/server/routing-list';
 import { analyzeLabScreenshot } from '@/lib/server/routing-lab-screenshot';
@@ -16,7 +16,7 @@ export const analyzeRequest = z.discriminatedUnion('source', [
   z.object({ source: z.literal('screenshot'), image: z.string().max(4 * maxImageBytes / 3 + 32) }).strict(),
 ]);
 type Input = { source: 'bio' | 'admin'; text: string } | { source: 'screenshot'; image: Buffer };
-export type RoutingDraft = { facts: RoutingFact[]; warnings: string[]; mismatch?: TransactionMismatch };
+export type RoutingDraft = ScreenshotReview & { facts: RoutingFact[]; warnings: string[]; mismatch?: TransactionMismatch };
 
 // Only process a single, decodable raster. Re-encoding drops embedded metadata before upload.
 export async function cleanScreenshot(data: string): Promise<Buffer | null> {
@@ -116,6 +116,7 @@ const textPrompt = [
 const imagePrompt = [
   'Read one row per visible real estate sale, including uncertain rows. Return null for uncertain fields.',
   'Read side from the Side column (Buying = buy, Listing or Selling = sell).',
+  'Keep the transaction even when the agent name or side is missing or unclear. Leave uncertain fields null.',
   'For buy, copy buyerAgent from the buyer agent column and leave listAgent null. For sell, copy listAgent from the listing agent column and leave buyerAgent null.',
   'Read each full property address including unit, city, two-letter state and ZIP or ZIP+4. Also return the city, state and ZIP separately, retaining leading zeros. Never invent a ZIP or missing detail.',
   'Read the transaction date YYYY-MM-DD, sold price in whole dollars ($240k = 240000), and loan from financing Type. Return propertyType only from a clearly labeled property type column.',

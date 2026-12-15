@@ -3,7 +3,7 @@ import { lookup, lookupByState } from 'zipcodes';
 import { z } from 'zod';
 
 import { propertyZip } from '@/lib/routing-preview/deal-identity';
-import { routingFactSchema, type RoutingFact } from '@/lib/routing-preview/types';
+import { pendingDealSchema, routingFactKey, routingFactSchema, type PendingDeal, type RoutingFact } from '@/lib/routing-preview/types';
 import { normalizeStateInput } from '@/utils/location';
 
 // Both the image model and the two local table readers produce these same fields.
@@ -146,33 +146,50 @@ export function transactionDraft(raw: unknown, selectedName: string, source: 'ad
   const { rows } = transactions.parse(raw);
   const selected = transactionAgentName(selectedName);
   const facts: RoutingFact[] = [];
+  const pendingDeals: PendingDeal[] = [];
+  const agentWarnings: Record<string, string> = {};
   const otherNames = new Set<string>();
   let different = 0;
   let unreadable = 0;
   for (const row of rows) {
-    const name = row.side === 'buy' ? row.buyerAgent : row.side === 'sell' ? row.listAgent : null;
-    const key = transactionAgentName(clean(name));
-    if (!key.includes(' ') || !selected.includes(' ')) {
-      unreadable++;
-      continue;
-    }
-    if (key !== selected) {
-      different++;
-      otherNames.add(key);
-      continue;
+    const name = clean(row.side === 'buy' ? row.buyerAgent : row.side === 'sell' ? row.listAgent : null);
+    const key = transactionAgentName(name);
+    const uncertain = !key.includes(' ') || !selected.includes(' ');
+    const checkAgent = uncertain || key !== selected;
+    if (checkAgent) {
+      if (uncertain) unreadable++;
+      else {
+        different++;
+        otherNames.add(key);
+      }
+      if (source !== 'screenshot') continue;
     }
     const place = location(row);
     const loan = clean(row.loan);
     if (!place || (loan && !/^[\p{L} .\d/()-]+$/u.test(loan))) continue;
     const loanOfficer = officerName(row.loanOfficer);
-    const parsed = routingFactSchema.safeParse({
+    const candidate = {
       source, kind: 'deal', side: row.side, ...place, date: saleDate(row.date), price: row.price, loan,
       ...(loanOfficer ? { loanOfficer } : {}),
-    });
-    if (parsed.success) facts.push(parsed.data);
+    };
+    if (!row.side) {
+      const pending = pendingDealSchema.safeParse(candidate);
+      if (pending.success) pendingDeals.push(pending.data);
+      continue;
+    }
+    const parsed = routingFactSchema.safeParse(candidate);
+    if (!parsed.success) continue;
+    facts.push(parsed.data);
+    if (checkAgent) {
+      // The OCR name is for admin review only. Never copy it into an approved fact.
+      const role = row.side === 'buy' ? 'buyer’s agent' : 'listing agent';
+      agentWarnings[routingFactKey(parsed.data)] = /^[\p{L}\p{M} .’',-]{1,120}$/u.test(name)
+        ? 'Screenshot lists ' + name + ' as the ' + role + '.'
+        : 'Referrio couldn’t read the ' + role + ' name.';
+    }
   }
   const warnings: string[] = [];
-  const skipped = different + unreadable;
+  const skipped = source === 'screenshot' ? 0 : different + unreadable;
   if (skipped) {
     const reasons = [
       different && `${different} ${different === 1 ? 'lists' : 'list'} a different agent on the indicated side.`,
@@ -180,14 +197,13 @@ export function transactionDraft(raw: unknown, selectedName: string, source: 'ad
     ].filter(Boolean);
     warnings.push(`Skipped ${skipped} ${skipped === 1 ? 'row' : 'rows'}. ${reasons.join(' ')}`);
   }
-  const incomplete = rows.length - skipped - facts.length;
+  const incomplete = rows.length - skipped - facts.length - pendingDeals.length;
   if (incomplete) warnings.push(`Skipped ${incomplete} ${incomplete === 1 ? 'row' : 'rows'} with unclear transaction details.`);
   if (!rows.length) warnings.push('No transactions were visible. Include the column headers, agent names and sides.');
-  // Keep the recognized name server-side. Only a unique roster match can be
-  // shown to the admin, and it never changes the destination of an import.
+  // A unique roster match may offer another profile, never redirect the import.
   const mismatch: TransactionMismatch | undefined = different === rows.length && otherNames.size === 1
     ? { nameKey: [...otherNames][0], count: different,
         side: rows.every(row => row.side === rows[0].side) ? rows[0].side! : 'both' }
     : undefined;
-  return { facts, warnings, mismatch };
+  return { facts, warnings, mismatch, agentWarnings, pendingDeals };
 }

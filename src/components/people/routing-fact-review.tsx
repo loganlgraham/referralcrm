@@ -6,14 +6,15 @@ import { selectFieldClasses } from '@/components/ui/field-group';
 import { Input, Textarea } from '@/components/ui/input';
 import { listedArea, type RoutingCityIndex } from '@/lib/routing-preview/coverage';
 import { resolveRoutingMc, type RoutingMc } from '@/lib/routing-preview/mc';
-import { routingFactKey, routingFactSchema, type RoutingFact } from '@/lib/routing-preview/types';
+import { routingFactKey, routingFactSchema, type PendingDeal, type RoutingFact, type ScreenshotReview } from '@/lib/routing-preview/types';
 import { formatCurrencyWhole, formatDate } from '@/utils/formatters';
 
 const kinds = { coverage: 'Coverage', strength: 'Experience', caution: 'Check first', travel: 'Travel', deal: 'Transaction' };
 const sides = { buy: 'Buyer', sell: 'Seller', both: 'Buyer and seller' };
 const sources = { bio: 'Agent bio', admin: 'Admin', screenshot: 'Screenshot' };
 
-type Deal = Extract<RoutingFact, { kind: 'deal' }>;
+type DraftFact = RoutingFact | PendingDeal;
+type Deal = Extract<DraftFact, { kind: 'deal' }>;
 
 function propertyLocation(deal: Deal) {
   const address = deal.address?.trim() ?? '';
@@ -23,7 +24,7 @@ function propertyLocation(deal: Deal) {
   return deal.zip && !address.endsWith(deal.zip) && !address.includes(deal.zip + '-') ? `${address} ${deal.zip}` : address;
 }
 
-export function FactSummary({ fact, mcs = [], cityIndex = {} }: { fact: RoutingFact; mcs?: RoutingMc[]; cityIndex?: RoutingCityIndex }) {
+export function FactSummary({ fact, mcs = [], cityIndex = {} }: { fact: DraftFact; mcs?: RoutingMc[]; cityIndex?: RoutingCityIndex }) {
   if (fact.kind === 'coverage') {
     const area = listedArea(fact.detail, cityIndex);
     return (
@@ -38,7 +39,7 @@ export function FactSummary({ fact, mcs = [], cityIndex = {} }: { fact: RoutingF
   return (
     <div className="min-w-0 flex-1 break-words">
       <p className="text-xs text-foreground-muted">
-        {kinds[fact.kind]} · {sides[fact.side]} · {sources[fact.source]}
+        {kinds[fact.kind]} · {fact.side ? sides[fact.side] : 'Side unclear'} · {sources[fact.source]}
       </p>
       <p className="mt-0.5 text-sm text-foreground">
         {fact.kind === 'deal'
@@ -70,10 +71,10 @@ const emptyDeal: RoutingFact = { source: 'admin', kind: 'deal', side: 'buy', cit
 const trailingZip = /\s(\d{5})(?:-\d{4})?\s*$/;
 
 function FactFields({ fact, mcs, citiesId, update }: {
-  fact: RoutingFact;
+  fact: DraftFact;
   mcs: RoutingMc[];
   citiesId: string;
-  update: (value: RoutingFact) => void;
+  update: (value: DraftFact) => void;
 }) {
   return (
     <div className="space-y-3">
@@ -92,11 +93,12 @@ function FactFields({ fact, mcs, citiesId, update }: {
           </Field>
         )}
         <Field label="Side">
-          <select className={selectFieldClasses} value={fact.side} onChange={(event) => {
+          <select className={selectFieldClasses} value={fact.side ?? ''} onChange={(event) => {
             const side = event.target.value;
             if (side === 'buy' || side === 'sell') update({ ...fact, side });
             else if (fact.kind !== 'deal') update({ ...fact, side: 'both' });
           }}>
+            {fact.side === null && <option value="" disabled>Choose a side</option>}
             <option value="buy">Buyer</option>
             <option value="sell">Seller</option>
             {fact.kind !== 'deal' && <option value="both">Buyer and seller</option>}
@@ -208,7 +210,7 @@ function FactFields({ fact, mcs, citiesId, update }: {
   );
 }
 
-export type Review = {
+export type Review = ScreenshotReview & {
   facts: RoutingFact[];
   editIndex?: number;
   manual?: boolean;
@@ -216,6 +218,7 @@ export type Review = {
 
 type Props = {
   review: Review;
+  agentName: string;
   details: RoutingDetails;
   saved: RoutingFact[];
   onCancel: () => void;
@@ -224,15 +227,22 @@ type Props = {
   conflict: boolean;
 };
 
-export function RoutingFactReview({ review, details, saved, onCancel, onApprove, saving, conflict }: Props) {
+export function RoutingFactReview({ review, agentName, details, saved, onCancel, onApprove, saving, conflict }: Props) {
   const citiesId = useId();
   const editing = review.editIndex !== undefined;
   const single = editing || Boolean(review.manual);
   const [query, setQuery] = useState('');
   const cityIndex = details.cityIndex ?? {};
-  const [rows, setRows] = useState(() =>
-    (review.manual ? [emptyNote] : review.facts).map((fact) => ({ fact, selected: true, expanded: single })),
-  );
+  const [rows, setRows] = useState(() => {
+    const drafts: DraftFact[] = review.manual ? [emptyNote] : [...review.facts, ...(review.pendingDeals ?? [])];
+    // Associate the warning with the original row, even after edits change its deal key.
+    return drafts.map(fact => ({
+      fact, selected: true, expanded: single || fact.side === null,
+      agentWarning: fact.side === null
+        ? 'Referrio couldn’t confirm the agent or side. Check the screenshot before approving.'
+        : review.agentWarnings?.[routingFactKey(fact)],
+    }));
+  });
   const updateRow = (index: number, change: Partial<(typeof rows)[number]>) =>
     setRows((current) => current.map((row, i) => (i === index ? { ...row, ...change } : row)));
 
@@ -240,6 +250,7 @@ export function RoutingFactReview({ review, details, saved, onCancel, onApprove,
   const accepted: RoutingFact[] = [];
   const errors = rows.map(({ fact, selected }) => {
     if (!selected) return '';
+    if (fact.side === null) return 'Choose Buyer or Seller, or uncheck this deal.';
     if (fact.kind === 'coverage' && !listedArea(fact.detail, cityIndex)) {
       return 'No matching ZIPs. Enter a Colorado city or ZIP, or skip this entry.';
     }
@@ -257,6 +268,7 @@ export function RoutingFactReview({ review, details, saved, onCancel, onApprove,
   });
   const tooMany = saved.length + accepted.length - Number(editing) > 500;
   const allSelected = rows.every((row) => row.selected);
+  const hasFlaggedSelection = rows.some(row => row.selected && row.agentWarning);
   const searchable = !single && rows.length > 6 && rows.some(row => row.fact.kind === 'coverage');
   const term = searchable ? query.trim().toLowerCase() : '';
   const shown = rows.map((row, i) => ({ ...row, i })).filter(({ fact, expanded, i }) => {
@@ -310,7 +322,7 @@ export function RoutingFactReview({ review, details, saved, onCancel, onApprove,
       )}
       <ul className="max-h-[30rem] divide-y divide-border overflow-y-auto rounded-lg border border-border">
         {!shown.length && <li className="p-3 text-sm text-foreground-muted">No matching cities. Try another city or ZIP.</li>}
-        {shown.map(({ selected, fact, expanded, i }) => (
+        {shown.map(({ selected, fact, expanded, agentWarning, i }) => (
           <li key={i} className={fact.kind === 'coverage' ? 'space-y-2 px-3 py-1.5' : 'space-y-2 p-3'}>
             {!single && (
               <div className="flex items-start gap-3">
@@ -321,7 +333,14 @@ export function RoutingFactReview({ review, details, saved, onCancel, onApprove,
                   aria-label={fact.kind === 'coverage' ? `Include ${fact.detail}` : `Include suggestion ${i + 1}`}
                   onChange={() => updateRow(i, { selected: !selected })}
                 />
-                <FactSummary fact={fact} mcs={details.mcs} cityIndex={cityIndex} />
+                <div className="min-w-0 flex-1">
+                  <FactSummary fact={fact} mcs={details.mcs} cityIndex={cityIndex} />
+                  {agentWarning && (
+                    <p className="mt-1 break-words rounded-md bg-warning-soft px-2 py-1 text-xs font-medium text-foreground">
+                      {agentWarning}
+                    </p>
+                  )}
+                </div>
                 <Button size="sm" variant="ghost" onClick={() => updateRow(i, { expanded: !expanded })} aria-expanded={expanded}
                   aria-label={fact.kind === 'coverage' && !expanded ? `Edit ${fact.detail}` : undefined}>
                   {expanded ? 'Done' : 'Edit'}
@@ -340,7 +359,7 @@ export function RoutingFactReview({ review, details, saved, onCancel, onApprove,
         {!single && <span className="mr-auto text-xs text-foreground-muted">{rows.filter(row => row.selected).length} of {rows.length} selected</span>}
         <Button variant="ghost" onClick={onCancel}>Cancel</Button>
         <Button loading={saving} disabled={!accepted.length || errors.some(Boolean) || tooMany} onClick={approve}>
-          {editing ? 'Save changes' : review.manual ? 'Approve entry' : 'Approve selected'}
+          {editing ? 'Save changes' : review.manual ? 'Approve entry' : hasFlaggedSelection ? 'Approve for ' + agentName : 'Approve selected'}
         </Button>
       </div>
     </fieldset>

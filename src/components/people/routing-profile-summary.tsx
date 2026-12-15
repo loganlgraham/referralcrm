@@ -6,7 +6,7 @@ import { formatCurrencyWhole, formatDate } from '@/utils/formatters';
 export type RoutingDetails = { mcs?: RoutingMc[]; coverage?: RoutingArea[]; cityIndex?: RoutingCityIndex };
 type Deal = Extract<RoutingFact, { kind: 'deal' }>;
 
-export function linkedMc(fact: Deal, mcs: RoutingMc[]) {
+export function linkedMc(fact: Pick<Deal, 'mcId' | 'loanOfficer'>, mcs: RoutingMc[]) {
   if (fact.mcId === undefined) return fact.loanOfficer ? resolveRoutingMc(fact.loanOfficer, mcs) : null;
   return mcs.find(mc => mc.id === fact.mcId) ?? null;
 }

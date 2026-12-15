@@ -8,6 +8,14 @@ import { linkDealOfficers, readRoutingMcs } from '@/lib/server/routing-mcs';
 import { transactionAgentName } from '@/lib/server/routing-transaction';
 import { Agent } from '@/models/agent';
 
+async function otherProfile(nameKey: string, currentId: string) {
+  const roster = await Agent.find({ ahaDesignation: 'AHA', active: { $ne: false } })
+    .select('name').lean<{ _id: unknown; name: string }[]>();
+  const matches = roster.filter(agent => agent.name && transactionAgentName(agent.name) === nameKey);
+  if (matches.length !== 1 || String(matches[0]._id) === currentId) return undefined;
+  return { id: String(matches[0]._id), name: matches[0].name };
+}
+
 /** Read-only. Only the separate approval action can change a routing profile. */
 export async function POST(request: NextRequest, { params }: { params: { id: string } }) {
   try {
@@ -31,28 +39,24 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
       draft = await extractRoutingDraft({ source: input.source, text }, auth.agent.name);
     }
 
-    if (draft.mismatch) {
-      const { nameKey, count, side } = draft.mismatch;
-      const roster = await Agent.find({ ahaDesignation: 'AHA', active: { $ne: false } })
-        .select('name').lean<{ _id: unknown; name: string }[]>();
-      const matches = roster.filter(agent => agent.name && transactionAgentName(agent.name) === nameKey);
-      if (matches.length === 1 && String(matches[0]._id) !== params.id) {
-        const agent = matches[0];
-        const subject = count === 1 ? 'This row lists' : `All ${count} rows list`;
-        const role = side === 'buy' ? ' as the buyer’s agent' : side === 'sell' ? ' as the listing agent' : ' on the indicated side';
-        return routingJson({
-          facts: [],
-          warnings: [`${subject} ${agent.name}${role}. You’re viewing ${auth.agent.name}’s profile. Nothing was saved.`],
-          suggestedProfile: { id: String(agent._id), name: agent.name },
-        });
-      }
-    }
-    const [seen, mcs] = await Promise.all([
+    const [seen, mcs, suggestedProfile] = await Promise.all([
       existingDealKeys(params.id, draft.facts),
       draft.facts.some(fact => fact.kind === 'deal' && fact.loanOfficer) ? readRoutingMcs() : Promise.resolve([]),
+      // A roster lookup is a convenience. It must never block a screenshot review.
+      draft.mismatch ? otherProfile(draft.mismatch.nameKey, params.id).catch(() => undefined) : undefined,
     ]);
+    if (input.source !== 'screenshot' && suggestedProfile && draft.mismatch) {
+      const { count, side } = draft.mismatch;
+      const subject = count === 1 ? 'This row lists' : `All ${count} rows list`;
+      const role = side === 'buy' ? ' as the buyer’s agent' : side === 'sell' ? ' as the listing agent' : ' on the indicated side';
+      return routingJson({
+        facts: [],
+        warnings: [`${subject} ${suggestedProfile.name}${role}. You’re viewing ${auth.agent.name}’s profile. Nothing was saved.`],
+        suggestedProfile,
+      });
+    }
     const alreadyApproved = new Set(profile.facts.map(routingFactKey));
-    if (draft.facts.length && draft.facts.every(fact => alreadyApproved.has(routingFactKey(fact)))) {
+    if (!draft.pendingDeals?.length && draft.facts.length && draft.facts.every(fact => alreadyApproved.has(routingFactKey(fact)))) {
       const count = draft.facts.length;
       const subject = count === 1 ? 'This entry is' : `All ${count} entries are`;
       return routingJson({ facts: [], warnings: [`${subject} already approved on this profile. No changes were made.`, ...draft.warnings] });
@@ -71,7 +75,22 @@ export async function POST(request: NextRequest, { params }: { params: { id: str
     });
     const skipped = draft.facts.length - facts.length;
     if (skipped) draft.warnings.push(`Skipped ${skipped} possible duplicate${skipped === 1 ? '' : 's'} in this submission or already in Referrio.`);
-    return routingJson({ facts: linkDealOfficers(facts, mcs), warnings: draft.warnings });
+    const agentWarnings: Record<string, string> = {};
+    for (const fact of facts) {
+      const key = routingFactKey(fact);
+      const warning = draft.agentWarnings?.[key];
+      if (warning) agentWarnings[key] = warning;
+    }
+    const flagged = Object.keys(agentWarnings).length;
+    const pendingDeals = draft.pendingDeals;
+    if (flagged || pendingDeals?.length) {
+      draft.warnings.unshift(`Check the highlighted deals. Approve only those that belong to ${auth.agent.name}.`);
+    }
+    return routingJson({
+      facts: linkDealOfficers(facts, mcs), warnings: draft.warnings,
+      ...(flagged ? { agentWarnings, suggestedProfile } : {}),
+      ...(pendingDeals?.length ? { pendingDeals } : {}),
+    });
   } catch {
     return routingJson({ error: 'Unable to review this information. Try again or add details manually.' }, 500);
   }

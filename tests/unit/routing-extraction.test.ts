@@ -46,7 +46,7 @@ function analyze(input: unknown, site = 'same-origin') {
 }
 
 function mockModel(result: unknown) {
-  const network = jest.spyOn(global, 'fetch').mockResolvedValue(Response.json({
+  const network = jest.spyOn(global, 'fetch').mockImplementation(async () => Response.json({
     choices: [{ message: { content: JSON.stringify(result) } }],
   }));
   jest.replaceProperty(process, 'env', { ...process.env, NODE_ENV: 'development', OPENAI_API_KEY: 'mock-key', SURVEY_SANDBOX: '' });
@@ -58,9 +58,10 @@ beforeEach(() => {
   (getCurrentSession as jest.Mock).mockResolvedValue({ user: { id: userId, role: 'admin' } });
   (User.collection.findOne as jest.Mock).mockResolvedValue({ role: 'admin' });
   (Agent.findOne as jest.Mock).mockReturnValue({ select: () => ({ lean: async () => ({ name: 'Leah Wells' }) }) });
+  (Agent.find as jest.Mock).mockReturnValue({ select: () => ({ lean: async () => [] }) });
   (readRoutingProfile as jest.Mock).mockResolvedValue({ bio: text, version: 1, facts: [] });
   (readRoutingMcs as jest.Mock).mockResolvedValue([]);
-  (existingDealKeys as jest.Mock).mockResolvedValue(new Set());
+  (existingDealKeys as jest.Mock).mockImplementation(async () => new Set());
 });
 afterEach(() => jest.restoreAllMocks());
 
@@ -151,44 +152,108 @@ it('rejects malformed and oversized inputs before sending anything', async () =>
   expect(network).not.toHaveBeenCalled();
 });
 
-it('requires the selected name on the stated side and skips invalid dates, repeats and existing deals', async () => {
-  const deal = { side: 'buy', city: 'Aurora', zip: '80014', price: 455000, date: '2026-07-16', loan: 'FHA' } as const;
-  const row = { ...deal, buyerAgent: 'Wells, Leah', listAgent: null, address: null, state: null, loanOfficer: null, propertyType: null };
+const sale = {
+  side: 'buy', city: 'Aurora', state: 'CO', zip: '80014', price: 455000, date: '2026-07-16', loan: 'FHA',
+} as const;
+const screenshotRow = { ...sale, buyerAgent: 'Wells, Leah', listAgent: null, address: null, loanOfficer: null, propertyType: null };
+const screenshotFact = { source: 'screenshot', kind: 'deal', ...sale } as const;
+
+it('lets an admin review Alex Elliot sales on Alexa Elliot’s profile without losing MC matches or storing either agent name', async () => {
+  (Agent.findOne as jest.Mock).mockReturnValue({ select: () => ({ lean: async () => ({ name: 'Alexa Elliot' }) }) });
+  const mcId = '6afe0df9ac60a148a3db2653';
+  (readRoutingMcs as jest.Mock).mockResolvedValue([{ id: mcId, name: 'Jamie Example' }]);
+  const row = { ...screenshotRow, buyerAgent: 'Alex Elliot', loanOfficer: 'Jamie Example', address: '555 Example St' };
+  mockModel({ rows: [row, { ...row, address: '333 Other Ave' }] });
+  const response = await analyze(await screenshot());
+  expect(response.status).toBe(200);
+  const result = await response.json();
+  const expected = [row.address, '333 Other Ave'].map(address => ({
+    ...screenshotFact, address, loanOfficer: row.loanOfficer, mcId,
+  }));
+  expect(result.facts).toEqual(expected);
+  expect(result.suggestedProfile).toBeUndefined();
+  expect(result.warnings.join(' ')).toContain('Alexa Elliot');
+  for (const fact of expected) expect(result.agentWarnings[routingFactKey(fact)]).toContain('Alex Elliot');
+  expect(JSON.stringify(result.facts)).not.toMatch(/Elliot|agentWarnings|base64/);
+});
+
+it('warns only on mismatched screenshot rows after excluding repeats, existing deals and invalid dates', async () => {
+  const row = screenshotRow;
+  const otherBuyer = { ...row, price: 420000, buyerAgent: 'Someone Else', listAgent: 'Leah Wells' };
   mockModel({ rows: [
-    row, row, { ...row, price: 380000 }, { ...row, price: 410000 },
-    { ...row, buyerAgent: 'Someone Else', listAgent: 'Leah Wells' },
-    { ...row, side: 'sell', listAgent: 'Another Agent' }, { ...row, side: null },
-    { ...row, date: '2026-02-30' },
+    row, otherBuyer, otherBuyer, { ...otherBuyer, price: 380000 }, { ...otherBuyer, price: 410000 },
+    { ...row, side: 'sell', listAgent: 'Another Agent' },
+    { ...otherBuyer, date: '2026-02-30' },
     { ...row, side: 'sell', buyerAgent: null, listAgent: 'LEAH WELLS', zip: null, loan: null },
   ] });
-  const fact = { source: 'screenshot', kind: 'deal', ...deal } as const;
+  const fact = screenshotFact;
   (readRoutingProfile as jest.Mock).mockResolvedValue({ bio: '', facts: [{ ...fact, price: 380000 }] });
   (existingDealKeys as jest.Mock).mockResolvedValue(new Set([routingFactKey({ ...fact, price: 410000 })]));
   const result = await (await analyze(await screenshot())).json();
-  expect(result.facts).toEqual([{ ...fact, state: 'CO' }, { ...fact, side: 'sell', zip: '', loan: '' }]);
-  expect(result.warnings).toEqual([expect.stringMatching(/3.*agent name/), expect.stringMatching(/1.*unclear/), expect.stringMatching(/3.*duplicate/)]);
-  expect(JSON.stringify(result)).not.toMatch(/Leah|Someone Else|Another Agent|base64/);
+  const buy = { ...fact, price: otherBuyer.price };
+  const sell = { ...fact, side: 'sell' } as const;
+  expect(result.facts).toEqual([fact, buy, sell, { ...sell, zip: '', loan: '' }]);
+  expect(result.agentWarnings).toEqual({
+    [routingFactKey(buy)]: expect.stringContaining('Someone Else'),
+    [routingFactKey(sell)]: expect.stringContaining('Another Agent'),
+  });
+  expect(result.warnings).toEqual(expect.arrayContaining([expect.stringMatching(/1.*unclear/), expect.stringMatching(/3.*duplicate/)]));
+  expect(result.suggestedProfile).toBeUndefined();
+  expect(JSON.stringify(result.facts)).not.toMatch(/Leah|Someone Else|Another Agent|base64/);
 });
 
-it('points to the unique matching AHA profile when the entire screenshot names a different buyer agent', async () => {
-  const row = {
-    side: 'buy', buyerAgent: 'Johnson, Sarah', listAgent: 'Leah Wells', address: '123 Example St', city: 'Aurora', state: 'CO',
-    date: '2026-10-10', price: 380000, zip: '80014', loan: 'FHA', loanOfficer: null, propertyType: null,
-  };
-  mockModel({ rows: Array(10).fill(row) });
+it('keeps partial and missing names reviewable without borrowing the opposite agent name', async () => {
+  mockModel({ rows: [
+    { ...screenshotRow, buyerAgent: 'Alex', listAgent: 'Opposite Agent' },
+    { ...screenshotRow, side: 'sell', buyerAgent: 'Opposite Agent', listAgent: null },
+  ] });
+  const result = await (await analyze(await screenshot())).json();
+  const sell = { ...screenshotFact, side: 'sell' } as const;
+  expect(result.facts).toEqual([screenshotFact, sell]);
+  expect(result.agentWarnings[routingFactKey(screenshotFact)]).toContain('Alex');
+  expect(result.agentWarnings[routingFactKey(sell)]).toMatch(/couldn['’]t read/i);
+  expect(JSON.stringify(result)).not.toContain('Opposite Agent');
+  expect(result.suggestedProfile).toBeUndefined();
+});
+
+it('returns a deal for side correction even if no other screenshot rows are ready', async () => {
+  mockModel({ rows: [{ ...screenshotRow, side: null, listAgent: 'Different Agent' }] });
+  const result = await (await analyze(await screenshot())).json();
+  expect(result.facts).toEqual([]);
+  expect(result.pendingDeals).toEqual([{ ...screenshotFact, side: null }]);
+  expect(result.warnings.join(' ')).toContain('Leah Wells');
+  expect(result.suggestedProfile).toBeUndefined();
+});
+
+it('keeps rows available whether the other buyer agent matches one AHA profile or several', async () => {
+  const rows = Array.from({ length: 10 }, (_, i) => ({
+    ...screenshotRow, buyerAgent: 'Johnson, Sarah', listAgent: 'Leah Wells', address: `${123 + i} Example St`,
+  }));
+  mockModel({ rows });
   const match = { _id: '6afe0df9ac60a148a3db2654', name: 'Sarah Johnson' };
   const roster = [match];
   (Agent.find as jest.Mock).mockReturnValue({ select: () => ({ lean: async () => roster }) });
   const result = await (await analyze(await screenshot())).json();
   expect(Agent.find).toHaveBeenCalledWith({ ahaDesignation: 'AHA', active: { $ne: false } });
-  expect(result.facts).toEqual([]);
+  expect(result.facts).toEqual(rows.map(({ address }) => ({ ...screenshotFact, address })));
+  expect(Object.keys(result.agentWarnings)).toHaveLength(rows.length);
   expect(result.suggestedProfile).toEqual({ id: match._id, name: match.name });
-  expect(result.warnings[0]).toContain('All 10 rows list Sarah Johnson as the buyer’s agent. You’re viewing Leah Wells');
-  expect(JSON.stringify(result)).not.toContain(row.address);
+  expect(result.warnings.join(' ')).toContain('Leah Wells');
   roster.push({ ...match, _id: '6afe0df9ac60a148a3db2655' });
   const ambiguous = await (await analyze(await screenshot())).json();
   expect(ambiguous.suggestedProfile).toBeUndefined();
-  expect(JSON.stringify(ambiguous)).not.toMatch(/Sarah|Johnson|Example St/);
+  expect(ambiguous.facts).toEqual(result.facts);
+  expect(Object.keys(ambiguous.agentWarnings)).toHaveLength(rows.length);
+});
+
+it('still returns the screenshot for review if the optional roster lookup fails', async () => {
+  mockModel({ rows: [{ ...screenshotRow, buyerAgent: 'Another Agent' }] });
+  (Agent.find as jest.Mock).mockReturnValue({ select: () => ({ lean: async () => { throw new Error('roster unavailable'); } }) });
+  const result = await (await analyze(await screenshot())).json();
+  expect(result.facts).toEqual([screenshotFact]);
+  expect(result.agentWarnings[routingFactKey(screenshotFact)]).toContain('Another Agent');
+  expect(result.suggestedProfile).toBeUndefined();
+  expect(JSON.stringify(result)).not.toContain('roster unavailable');
 });
 
 it('distinguishes prior approvals from an unreadable agent column', async () => {
@@ -312,14 +377,14 @@ it('checks ZIPs and states in screenshot columns and addresses without replacing
   expect(result.warnings).toContainEqual(expect.stringMatching(/5 rows.*unclear/));
 });
 
-it('reads a local Vision table by header and row, keeping city, units, ZIP+4 and officer while ignoring other names', () => {
+it('reads a local Vision table by header and row, flagging a different agent only on the stated side', () => {
   const lines = [
     ['ADDRESS', 'DATE', 'SIDE', 'LOAN OFFICER', 'LENDING COMPANY', 'BUYER AGENT', 'LIST AGENT', 'SOLD PRICE', 'TYPE'],
     ['555 Example St Unit 4D Lakewood, CO 80214-1234', 'Jan 7, 2026', 'Buying', 'Taylor J. Example', 'Private Lender', 'Leah Wells', 'Other Agent', '$540k', 'Conventional'],
     ['888 New Ave, Aurora CO 80014', '2026-06-22', 'Selling', 'N/A', 'Private Lender', 'Other Agent', 'Leah Wells', '$400k', 'FHA'],
     ['888 New Ave, Aurora CO 80014', '2026-07-22', 'Buying', 'Another Officer', 'Private Lender', 'Other Agent', 'Leah Wells', '$400k', 'FHA'],
   ].flatMap((row, i) => row.map((text, j) => ({ text, x: j / 10, y: (i + 1) / 10 })));
-  const { facts } = labTransactions(lines, 'Leah Wells');
+  const { facts, agentWarnings } = labTransactions(lines, 'Leah Wells');
   expect(facts).toStrictEqual([
     {
       source: 'screenshot', kind: 'deal', side: 'buy', date: '2026-01-07', city: 'Lakewood', state: 'CO', zip: '80214',
@@ -330,7 +395,12 @@ it('reads a local Vision table by header and row, keeping city, units, ZIP+4 and
       source: 'screenshot', kind: 'deal', side: 'sell', date: '2026-06-22', city: 'Aurora', state: 'CO', zip: '80014',
       address: '888 New Ave, Aurora CO 80014', loan: 'FHA', price: 400000,
     },
+    {
+      source: 'screenshot', kind: 'deal', side: 'buy', date: '2026-07-22', city: 'Aurora', state: 'CO', zip: '80014',
+      address: '888 New Ave, Aurora CO 80014', loan: 'FHA', price: 400000, loanOfficer: 'Another Officer',
+    },
   ]);
+  expect(agentWarnings).toEqual({ [routingFactKey(facts[2])]: expect.stringContaining('Other Agent') });
 });
 
 it('sends the original PNG to local OCR only in the verified test lab', async () => {

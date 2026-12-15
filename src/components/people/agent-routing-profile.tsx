@@ -16,7 +16,7 @@ import { SegmentedToggle } from '@/components/ui/field-group';
 import { Textarea } from '@/components/ui/input';
 import { cn } from '@/lib/cn';
 import { listedArea } from '@/lib/routing-preview/coverage';
-import { routingFactKey, type RoutingFact } from '@/lib/routing-preview/types';
+import { routingFactKey, type RoutingFact, type ScreenshotReview } from '@/lib/routing-preview/types';
 import { fetcher } from '@/utils/fetcher';
 
 type Profile = RoutingDetails & { version: number; bio: string; facts: RoutingFact[] };
@@ -28,7 +28,7 @@ type Props = {
   onSaved?: (facts: RoutingFact[]) => void;
 };
 type Source = RoutingFact['source'];
-type Analysis = { facts: RoutingFact[]; warnings: string[]; suggestedProfile?: { id: string; name: string } };
+type Analysis = ScreenshotReview & { facts: RoutingFact[]; warnings: string[]; suggestedProfile?: { id: string; name: string } };
 
 const sources: { value: Source; label: string }[] = [
   { value: 'admin', label: 'Paste text' },
@@ -148,7 +148,7 @@ function RoutingEditor({ agentId, agentName, localOnly, onSaved }: Props) {
         setFailure(result.error || 'Couldn’t analyze this information. Try entering it manually.');
         return;
       }
-      const { facts, warnings: analysisWarnings }: Analysis = result;
+      const { facts, warnings: analysisWarnings, agentWarnings, pendingDeals }: Analysis = result;
       setSuggestedProfile(result.suggestedProfile);
       const issues = [...analysisWarnings];
       const seen = new Set(data.facts.map(routingFactKey));
@@ -160,9 +160,10 @@ function RoutingEditor({ agentId, agentName, localOnly, onSaved }: Props) {
       });
       const skipped = facts.length - fresh.length;
       if (skipped) issues.push(`Skipped ${skipped} duplicate ${skipped === 1 ? 'entry' : 'entries'}.`);
-      if (!fresh.length && !issues.length) issues.push('No new entries were found. Try adding one manually.');
+      const hasRows = fresh.length > 0 || Boolean(pendingDeals?.length);
+      if (!hasRows && !issues.length) issues.push('No new entries were found. Try adding one manually.');
       setWarnings(issues);
-      if (fresh.length) setReview({ facts: fresh });
+      if (hasRows) setReview({ facts: fresh, agentWarnings, pendingDeals });
       else setImage('');
     } catch {
       setFailure('Couldn’t analyze this information. Try again or add an entry manually.');
@@ -196,6 +197,7 @@ function RoutingEditor({ agentId, agentName, localOnly, onSaved }: Props) {
       }
       setReview(null);
       setWarnings([]);
+      setSuggestedProfile(undefined);
       setNotice({ message, coverage: coverageNotice(data.coverage, result.coverage) });
       if (onSaved) onSaved(result.facts);
       else if (JSON.stringify(result.coverage) !== JSON.stringify(data.coverage)) router.refresh();
@@ -364,6 +366,7 @@ function RoutingEditor({ agentId, agentName, localOnly, onSaved }: Props) {
       {review && (
         <RoutingFactReview
           review={review}
+          agentName={agentName}
           saved={data.facts}
           details={data}
           onCancel={cancelReview}

@@ -7,7 +7,7 @@ import { getCurrentSession, type Session } from '@/lib/auth';
 import type { AgentRecommendation } from '@/lib/recommendations/agent-policy';
 import { compareRouting, matchProfile } from '@/lib/routing-preview/match';
 import { importedMcNote, referralNeeds, topicsIn } from '@/lib/routing-preview/needs';
-import type { RoutingFact } from '@/lib/routing-preview/types';
+import { routingFactKey, type RoutingFact } from '@/lib/routing-preview/types';
 import { buildAgentRecommendations } from '@/lib/server/agent-recommendations';
 import { readAhaAgentMappings } from '@/lib/server/mock-fub-send';
 import { recordedClosings } from '@/lib/server/routing-closings';
@@ -228,16 +228,21 @@ it('caps evidence, counts duplicates once and excludes the wrong side, old or fu
   expect(result).toMatchObject({ geography: { points: 12 }, noteMatch: { points: 8 }, bonus: 20 });
 });
 
-it('reads the actual transaction city, handles abbreviated prices and never credits the other agent', () => {
+it('preserves the deal for admin review and warns when only the opposite agent matches the profile', () => {
   const lines = ['ADDRESS', 'DATE', 'SIDE', 'BUYER AGENT', 'LIST AGENT', 'SOLD PRICE', 'TYPE']
     .map((text, x) => ({ text, x: x / 8, y: 0.1 })).concat(
       ['555 Example St Lakewood, CO 80214', 'Jan 7, 2026', 'Buying', 'Demo Agent', 'Other Agent', '$540k', 'Conventional']
         .map((text, x) => ({ text, x: x / 8, y: 0.3 })));
-  expect(labTransactions(lines, 'Demo Agent').facts).toEqual([{
+  const exact = labTransactions(lines, 'Demo Agent');
+  expect(exact.facts).toEqual([{
     kind: 'deal', side: 'buy', source: 'screenshot', city: 'Lakewood', zip: '80214', price: 540000, date: '2026-01-07', loan: 'Conventional',
     address: '555 Example St Lakewood, CO 80214', state: 'CO',
   }]);
-  expect(labTransactions(lines, 'Other Agent').facts).toEqual([]);
+  const key = routingFactKey(exact.facts[0]);
+  expect(exact.agentWarnings?.[key]).toBeUndefined();
+  const mismatch = labTransactions(lines, 'Other Agent');
+  expect(mismatch.facts).toEqual(exact.facts);
+  expect(mismatch.agentWarnings?.[key]).toContain('Demo Agent');
 });
 
 describe('admin preview endpoint', () => {
