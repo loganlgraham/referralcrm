@@ -202,6 +202,10 @@ it('offers optional decision feedback for a service the client considered withou
     name: /choosing a lender.*Sam Lee/,
   });
   expect(lender).toHaveAttribute('maxLength', '2000');
+  expect(screen.getAllByRole('checkbox')).toHaveLength(1);
+  fireEvent.click(
+    screen.getByRole('checkbox', { name: /little or no contact/ }),
+  );
   selectAnswer(/recommend Taylor Park/, '8');
   expect(send).toBeEnabled();
   fireEvent.change(listing, { target: { value: 'I already knew an agent.' } });
@@ -209,8 +213,72 @@ it('offers optional decision feedback for a service the client considered withou
   expect(await submitSurvey()).toEqual({
     token: 'survey',
     agentScore: 8,
+    otherAgentLimitedContact: true,
     otherAgentFeedback: 'I already knew an agent.',
     mcFeedback: 'Rates mattered most.',
+    feedback: '',
+  });
+});
+
+it('asks how the MC shaped the decision without a condition or agent contact option', async () => {
+  await openSurvey({
+    agentName: 'Taylor Park',
+    mcName: 'Chris Lee',
+    mcNotUsed: true,
+  });
+  expect(
+    screen.getByRole('textbox', {
+      name: /What mattered most to you when choosing a lender\? How did your experience with Chris Lee shape your decision\?/,
+    }),
+  ).toBeVisible();
+  expect(screen.queryByRole('checkbox')).toBeNull();
+  expect(
+    screen.getByRole('group', { name: /recommend Taylor Park/ }),
+  ).toBeVisible();
+});
+
+it('lets the client flag limited or no contact with a single checkbox and still rate the MC', async () => {
+  const send = await openSurvey({
+    agentName: 'Taylor Park',
+    agentSide: 'buy',
+    agentNotUsed: true,
+    mcName: 'Chris Lee',
+  });
+  expect(
+    screen.getByRole('textbox', {
+      name: /choosing an agent for your purchase\? How did your experience with Taylor Park shape your decision\?/,
+    }),
+  ).toBeVisible();
+  fireEvent.click(
+    screen.getByRole('checkbox', {
+      name: 'I had little or no contact with this agent.',
+    }),
+  );
+  expect(send).toBeDisabled();
+  selectAnswer(/recommend Chris Lee/, '10');
+  expect(await submitSurvey()).toEqual({
+    token: 'survey',
+    agentLimitedContact: true,
+    mcScore: 10,
+    feedback: '',
+  });
+});
+
+it('accepts the contact checkbox alone on an agent feedback-only form and allows clearing it', async () => {
+  const send = await openSurvey({
+    agentName: 'Taylor Park',
+    agentNotUsed: true,
+  });
+  const contact = screen.getByRole('checkbox');
+  expect(send).toBeDisabled();
+  fireEvent.click(contact);
+  expect(send).toBeEnabled();
+  fireEvent.click(contact);
+  expect(send).toBeDisabled();
+  fireEvent.click(contact);
+  expect(await submitSurvey()).toEqual({
+    token: 'survey',
+    agentLimitedContact: true,
     feedback: '',
   });
 });

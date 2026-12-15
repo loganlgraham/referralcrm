@@ -1,5 +1,7 @@
 type AgentSide = 'buy' | 'sell' | 'both';
 
+export const limitedContactLabel = 'I had little or no contact with this agent.';
+
 export interface SurveyQuestions {
   recipientRole: 'client' | 'agent' | 'mc';
   outcome: 'closed' | 'unsuccessful';
@@ -41,7 +43,7 @@ function agentChoice(side?: AgentSide) {
 }
 
 function decisionFeedback(name: string, choice: string) {
-  return `What mattered most to you when choosing ${choice}? If you connected with ${name}, how did that experience shape your decision?`;
+  return `What mattered most to you when choosing ${choice}? How did your experience with ${name} shape your decision?`;
 }
 
 export function surveyPrompts(questions: SurveyQuestions) {

@@ -141,7 +141,18 @@ it('labels decision questions clearly and previews no NPS for an unused provider
   await open([{ ...deal, mcNotUsed: true, recipients: [deal.recipients[2]] }]);
   fireEvent.click(screen.getByText('Preview & edit email'));
   expect(screen.getByText('MC · Chris MC · Feedback only')).toBeVisible();
-  expect(screen.getByText(/What mattered most to you when choosing a lender/)).toBeVisible();
+  expect(screen.getByText(/choosing a lender\? How did your experience with Chris MC shape your decision\?/)).toBeVisible();
+  expect(screen.queryByText(/little or no contact/)).toBeNull();
   expect(screen.queryByText(/How likely are you to recommend Chris MC/)).toBeNull();
   expect(screen.getByText(/How likely are you to recommend Sam Agent/)).toBeVisible();
+});
+
+it('previews the single contact option only for the agent feedback question', async () => {
+  await open([{ ...deal, agentNotUsed: true, recipients: [deal.recipients[2]] }]);
+  fireEvent.click(screen.getByText('Preview & edit email'));
+  expect(screen.getByText(/How did your experience with Sam Agent shape your decision/)).toBeVisible();
+  expect(screen.getByText('I had little or no contact with this agent.')).toBeVisible();
+  expect(screen.getByText(/How likely are you to recommend Chris MC/)).toBeVisible();
+  fireEvent.click(screen.getByRole('checkbox', { name: 'Agent · Sam Agent · Feedback only' }));
+  expect(screen.queryByText(/little or no contact/)).toBeNull();
 });

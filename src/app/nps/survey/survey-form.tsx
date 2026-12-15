@@ -4,7 +4,11 @@ import { useEffect, useState, type FormEvent } from 'react';
 import { CheckCircle2 } from 'lucide-react';
 
 import { Button } from '@/components/ui/button';
-import { surveyPrompts, type SurveyQuestions } from '@/lib/survey-questions';
+import {
+  limitedContactLabel,
+  surveyPrompts,
+  type SurveyQuestions,
+} from '@/lib/survey-questions';
 
 type Answer = number | null | undefined;
 
@@ -16,6 +20,8 @@ type SurveyAnswers = {
   otherWillingness?: string;
   agentFeedback?: string;
   otherAgentFeedback?: string;
+  agentLimitedContact?: boolean;
+  otherAgentLimitedContact?: boolean;
   mcFeedback?: string;
   feedback: string;
 };
@@ -122,6 +128,7 @@ function Comment({
   hint,
   value,
   showOptional,
+  contactOption,
   onChange,
 }: {
   name: string;
@@ -129,11 +136,16 @@ function Comment({
   hint?: string;
   value?: string;
   showOptional: boolean;
+  contactOption?: { checked: boolean; onChange: (checked: boolean) => void };
   onChange: (value: string) => void;
 }) {
   return (
     <div className="space-y-2">
-      <label htmlFor={name} className="block font-semibold leading-relaxed">
+      <label
+        id={`${name}-question`}
+        htmlFor={name}
+        className="block font-semibold leading-relaxed"
+      >
         {prompt}{' '}
         {showOptional && (
           <span className="text-sm font-normal text-foreground-muted">
@@ -158,6 +170,18 @@ function Comment({
         value={value ?? ''}
         onChange={(e) => onChange(e.target.value)}
       />
+      {contactOption && (
+        <label className="flex min-h-10 cursor-pointer items-center gap-2 text-sm text-foreground-muted">
+          <input
+            type="checkbox"
+            aria-describedby={`${name}-question`}
+            className="h-4 w-4 shrink-0 rounded accent-primary focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2"
+            checked={contactOption.checked}
+            onChange={(event) => contactOption.onChange(event.target.checked)}
+          />
+          {limitedContactLabel}
+        </label>
+      )}
     </div>
   );
 }
@@ -195,6 +219,7 @@ export function SurveyForm({ token }: { token: string }) {
       name: 'agent',
       score: 'agentScore',
       comment: 'agentFeedback',
+      contact: 'agentLimitedContact',
       intent: 'willingness',
       followUp: questions?.recipientRole === 'mc' ? prompts?.partnership : null,
     },
@@ -202,6 +227,7 @@ export function SurveyForm({ token }: { token: string }) {
       name: 'otherAgent',
       score: 'otherAgentScore',
       comment: 'otherAgentFeedback',
+      contact: 'otherAgentLimitedContact',
       intent: 'otherWillingness',
       followUp: prompts?.otherPartnership,
     },
@@ -209,16 +235,20 @@ export function SurveyForm({ token }: { token: string }) {
       name: 'mc',
       score: 'mcScore',
       comment: 'mcFeedback',
+      contact: null,
       intent: 'willingness',
       followUp:
         questions?.recipientRole === 'agent' ? prompts?.partnership : null,
     },
   ] as const;
 
-  const textOnly = !targets.some(({ name }) => prompts?.[name]);
-  const ready = textOnly
+  const feedbackOnly = !targets.some(({ name }) => prompts?.[name]);
+  const ready = feedbackOnly
     ? !!answers.feedback.trim() ||
-      targets.some(({ comment }) => !!answers[comment]?.trim())
+      targets.some(
+        ({ comment, contact }) =>
+          !!answers[comment]?.trim() || (contact && answers[contact]),
+      )
     : targets.every(({ name, score, followUp, intent }) => {
         if (!prompts?.[name]) return true;
         if (answers[score] === undefined) return false;
@@ -287,14 +317,16 @@ export function SurveyForm({ token }: { token: string }) {
                 Our team reviews every response. Only our administrators can see
                 your written feedback.
               </p>
-              {textOnly && (
+              {feedbackOnly && (
                 <p className="text-sm font-medium">
                   Please answer at least one question. You can leave the others
                   blank.
                 </p>
               )}
             </header>
-            {targets.map(({ name, score, comment, intent, followUp }) => {
+            {targets.map((target) => {
+              const { name, score, comment, contact, intent, followUp } =
+                target;
               const prompt = prompts[name];
               const decision = prompts[comment];
               if (decision) {
@@ -303,7 +335,19 @@ export function SurveyForm({ token }: { token: string }) {
                     key={name}
                     name={comment}
                     prompt={decision}
-                    showOptional={!textOnly}
+                    showOptional={!feedbackOnly}
+                    contactOption={
+                      contact && questions?.outcome === 'closed'
+                        ? {
+                            checked: !!answers[contact],
+                            onChange: (checked) =>
+                              setAnswers({
+                                ...answers,
+                                [contact]: checked || undefined,
+                              }),
+                          }
+                        : undefined
+                    }
                     value={answers[comment]}
                     onChange={(value) =>
                       setAnswers({ ...answers, [comment]: value })
@@ -345,7 +389,7 @@ export function SurveyForm({ token }: { token: string }) {
               <Comment
                 name="feedback"
                 prompt={prompts.feedback}
-                showOptional={!textOnly}
+                showOptional={!feedbackOnly}
                 hint={prompts.hint}
                 value={answers.feedback}
                 onChange={(value) =>

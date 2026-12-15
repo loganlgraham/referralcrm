@@ -202,3 +202,44 @@ it('lets an agent rate only their peer when they do not know the MC', async () =
   expect(result.people[0]).toMatchObject({ name: 'Max', partnerCount: 1, partner: -100 });
   expect(result.relationships).toHaveLength(0);
 });
+
+it('keeps a contact selection with each introduced agent without generating scores or comments', async () => {
+  await NPSToken.create({
+    ...base,
+    token: 'contact',
+    recipientName: 'Taylor',
+    recipientRole: 'client',
+    includeAgent: true,
+    agentNotUsed: true,
+    agentLimitedContact: true,
+    includeOtherAgent: true,
+    otherAgentNotUsed: true,
+    otherAgentLimitedContact: true,
+    includeMc: true,
+    mcScore: 10,
+  });
+  const result = await report();
+  const [answer] = result.responses;
+  expect(result).toMatchObject({
+    sent: 1,
+    returned: 1,
+    relationships: [],
+    program: { written: 0, themes: [] },
+  });
+  expect(answer.agent).toMatchObject({ name: 'Avery', side: 'buy', limitedContact: true });
+  expect(answer.otherAgent).toMatchObject({ name: 'Max', side: 'sell', limitedContact: true });
+  for (const id of [buyer, seller]) {
+    expect(result.people.find((item) => item.id === String(id))).toMatchObject({
+      limitedContactSources: [answer.id],
+      feedbackSources: [],
+      sources: [],
+      overall: null,
+      clientCount: 0,
+    });
+  }
+  expect(result.people.find((item) => item.id === String(mc))).toMatchObject({
+    limitedContactSources: [],
+    overall: 100,
+    clientCount: 1,
+  });
+});

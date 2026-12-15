@@ -350,10 +350,14 @@ it('excludes hidden names, flags and scores while allowing feedback about a diff
   });
   const answers = {
     mcScore: 9,
+    otherAgentLimitedContact: true,
     otherAgentFeedback: '  Had an existing relationship.  ',
   };
   for (const invalid of [
     { agentFeedback: 'Not asked' },
+    { agentLimitedContact: true },
+    { otherAgentLimitedContact: 'none' },
+    { mcLimitedContact: true },
     { otherAgentScore: null },
     { otherAgentScore: 0 },
     { mcFeedback: 'Wrong side' },
@@ -363,6 +367,7 @@ it('excludes hidden names, flags and scores while allowing feedback about a diff
       400,
     );
   expect((await submit('outside', answers)).ok).toBe(true);
+  expect((await NPSToken.findOne()).otherAgentLimitedContact).toBe(true);
   expect((await NPSToken.findOne()).otherAgentFeedback).toBe(
     'Had an existing relationship.',
   );
@@ -376,7 +381,40 @@ it('excludes hidden names, flags and scores while allowing feedback about a diff
   );
 });
 
-it('requires at least one comment if all client questions are qualitative', async () => {
+it('accepts just one contact answer without generating any scores or written comments', async () => {
+  await invite('contact', { agentNotUsed: true, includeMc: false });
+  expect((await submit('contact', { agentLimitedContact: false })).status).toBe(
+    400,
+  );
+  expect((await submit('contact', { agentLimitedContact: true })).ok).toBe(
+    true,
+  );
+  const saved = await NPSToken.findOne();
+  expect(saved.agentLimitedContact).toBe(true);
+  expect(saved.agentFeedback).toBeUndefined();
+  expect(saved.agentScore).toBeUndefined();
+  expect((await Agent.findById(agentId)).npsScore).toBeNull();
+});
+
+it('only allows the contact option for agents the client did not use', async () => {
+  await invite('rated', { mcNotUsed: true });
+  expect(
+    (await submit('rated', { agentScore: 8, agentLimitedContact: true }))
+      .status,
+  ).toBe(400);
+  await invite('agent-rater', { recipientRole: 'agent', includeAgent: false });
+  expect(
+    (
+      await submit('agent-rater', {
+        mcScore: 8,
+        willingness: 'yes',
+        agentLimitedContact: true,
+      })
+    ).status,
+  ).toBe(400);
+});
+
+it('requires at least one answer if all client questions are qualitative', async () => {
   await invite('neither', { agentNotUsed: true, mcNotUsed: true });
   for (const invalid of [
     {},

@@ -76,6 +76,7 @@ export const legacyResponse = z.object({ token, score: rating }).strict();
 
 const willingness = z.enum(['yes', 'maybe', 'no']).optional();
 const sideFeedback = z.string().trim().max(2000).optional();
+const limitedContact = z.boolean().optional();
 
 export function parseSurveyResponse(
   questions: SurveyQuestions,
@@ -86,6 +87,7 @@ export function parseSurveyResponse(
   const otherAgent = questions.otherAgentName && !questions.otherAgentNotUsed;
   const mc = questions.mcName && !questions.mcNotUsed;
   const { recipientRole } = questions;
+  const clientClosing = recipientRole === 'client' && questions.outcome === 'closed';
   const schema = z
     .object({
       token,
@@ -97,6 +99,14 @@ export function parseSurveyResponse(
         ? sideFeedback
         : z.undefined(),
       mcFeedback: questions.mcNotUsed ? sideFeedback : z.undefined(),
+      agentLimitedContact:
+        clientClosing && questions.agentName && questions.agentNotUsed
+          ? limitedContact
+          : z.undefined(),
+      otherAgentLimitedContact:
+        clientClosing && questions.otherAgentName && questions.otherAgentNotUsed
+          ? limitedContact
+          : z.undefined(),
       willingness,
       otherWillingness: willingness,
       feedback: z.string().trim().max(4000).optional(),
@@ -117,6 +127,8 @@ export function parseSurveyResponse(
       if (agent || otherAgent || mc) return true;
       return !!(
         response.feedback ||
+        response.agentLimitedContact ||
+        response.otherAgentLimitedContact ||
         response.agentFeedback ||
         response.otherAgentFeedback ||
         response.mcFeedback

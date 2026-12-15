@@ -87,6 +87,9 @@ const empty = (
 );
 const metric =
   'font-semibold text-foreground underline decoration-border-strong underline-offset-4 hover:decoration-foreground';
+const limitedContactLabel = 'Little or no contact';
+const reportedLimitedContact = (row: FeedbackResponse) =>
+  row.agent?.limitedContact || row.otherAgent?.limitedContact;
 const intent = (value: Willingness | null) =>
   value === 'yes' ? 'Absolutely' : value === 'no' ? 'No' : value === 'maybe' ? 'Possibly' : '—';
 const nps = (value: number | null) => (value === null ? '—' : (value > 0 ? '+' : '') + formatDecimal(value));
@@ -129,9 +132,14 @@ function ResponseList({ rows }: { rows: FeedbackResponse[] }) {
   const selected = rows.filter(
     (row) =>
       !search ||
-      [writtenFeedback(row), row.respondent, row.agent?.name, row.otherAgent?.name, row.mc?.name].some(
-        (text) => text?.toLowerCase().includes(search),
-      ),
+      [
+        writtenFeedback(row),
+        row.respondent,
+        row.agent?.name,
+        row.otherAgent?.name,
+        row.mc?.name,
+        reportedLimitedContact(row) ? limitedContactLabel : undefined,
+      ].some((text) => text?.toLowerCase().includes(search)),
   );
   return (
     <>
@@ -199,26 +207,30 @@ function ResponseList({ rows }: { rows: FeedbackResponse[] }) {
             {participantSlots.map((slot) => {
               const choice = row[`${slot}Feedback`];
               const person = row[slot];
-              if (!choice) return null;
+              if (!choice && !person?.limitedContact) return null;
               return (
                 <div key={slot}>
                   <p className="text-xs font-semibold text-foreground-muted">
                     {slot === 'mc' ? 'Choosing a lender' : 'Choosing an agent'}
                     {person && ' · ' + personLabel(person)}
                   </p>
-                  <p className="whitespace-pre-wrap break-words leading-relaxed">{choice}</p>
+                  {person?.limitedContact && <Badge>{limitedContactLabel}</Badge>}
+                  {choice && <p className="whitespace-pre-wrap break-words leading-relaxed">{choice}</p>}
                 </div>
               );
             })}
             {row.feedback && (
               <div>
-                {(row.agentFeedback || row.otherAgentFeedback || row.mcFeedback) && (
+                {(row.agentFeedback ||
+                  row.otherAgentFeedback ||
+                  row.mcFeedback ||
+                  reportedLimitedContact(row)) && (
                   <p className="text-xs font-semibold text-foreground-muted">Overall experience</p>
                 )}
                 <p className="whitespace-pre-wrap break-words leading-relaxed">{row.feedback}</p>
               </div>
             )}
-            {!writtenFeedback(row) && <p>No written feedback.</p>}
+            {!writtenFeedback(row) && !reportedLimitedContact(row) && <p>No written feedback.</p>}
           </li>
         ))}
       </ul>
@@ -380,6 +392,10 @@ function LocalPlan({
 function Program({ data, open, endpoint, days }: ViewProps & { endpoint: string; days: string }) {
   const compare = days !== 'all';
   const { themes, written, previousWritten } = data.program;
+  const contactRows = sources(
+    data,
+    data.people.flatMap((person) => person.limitedContactSources),
+  );
   const topic = themes.find((item) => item.concern > 0);
   function review(name: string, tone?: 'praise' | 'concern' | 'review') {
     const rows = data.responses.filter((row) => {
@@ -399,6 +415,14 @@ function Program({ data, open, endpoint, days }: ViewProps & { endpoint: string;
           per theme and tone.
         </CardDescription>
       </CardHeader>
+      {contactRows.length > 0 && (
+        <div className="border-b border-border px-5 py-3 text-sm">
+          <button type="button" className={metric} onClick={() => open(limitedContactLabel, contactRows)}>
+            Little or no contact with an agent · {contactRows.length}{' '}
+            {contactRows.length === 1 ? 'response' : 'responses'}
+          </button>
+        </div>
+      )}
       {!data.aiEnabled && (
         <LocalPlan program={data.program} days={days} review={(name) => review(name, 'concern')} />
       )}
@@ -489,12 +513,12 @@ function People({ data, open, personId }: ViewProps & { personId: string | null 
         <CardTitle>Individual NPS</CardTitle>
         <CardDescription>
           Client NPS contributes 70% and partner NPS 30%. If only one group has rated someone, its score
-          stands alone. Partner ratings include feedback between agents. Skipped ratings and comments about
+          stands alone. Partner ratings include feedback between agents. Skipped ratings and feedback about
           choosing another provider have no effect on NPS.
         </CardDescription>
       </CardHeader>
       {people.length ? (
-        <Table headings={['Name', 'Client NPS', 'Partner NPS', 'Overall NPS', 'Ratings', 'Comments']}>
+        <Table headings={['Name', 'Client NPS', 'Partner NPS', 'Overall NPS', 'Ratings', 'Feedback']}>
           {people.map((item) => (
             <tr key={item.role + item.id}>
               <td>
@@ -534,18 +558,29 @@ function People({ data, open, personId }: ViewProps & { personId: string | null 
               ))}
               <td>{item.sources.length}</td>
               <td>
-                {item.feedbackSources.length ? (
+                {item.feedbackSources.length > 0 && (
                   <button
                     type="button"
-                    className={metric}
+                    className={cn(metric, 'block whitespace-nowrap')}
                     aria-label={'View comments for ' + item.name}
                     onClick={() => open(item.name + ' · Comments', sources(data, item.feedbackSources))}
                   >
-                    {item.feedbackSources.length}
+                    {item.feedbackSources.length} {item.feedbackSources.length === 1 ? 'comment' : 'comments'}
                   </button>
-                ) : (
-                  '—'
                 )}
+                {item.limitedContactSources.length > 0 && (
+                  <button
+                    type="button"
+                    className={cn(metric, 'block whitespace-nowrap')}
+                    aria-label={limitedContactLabel + ' with ' + item.name}
+                    onClick={() =>
+                      open(item.name + ' · ' + limitedContactLabel, sources(data, item.limitedContactSources))
+                    }
+                  >
+                    {limitedContactLabel} · {item.limitedContactSources.length}
+                  </button>
+                )}
+                {!item.feedbackSources.length && !item.limitedContactSources.length && '—'}
               </td>
             </tr>
           ))}

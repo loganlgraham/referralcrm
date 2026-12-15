@@ -46,12 +46,14 @@ type Token = {
   agentSide?: Participant['side'];
   agentNotUsed?: boolean;
   agentFeedback?: string;
+  agentLimitedContact?: boolean;
   otherAgentId?: Types.ObjectId;
   otherAgentName?: string;
   otherAgentSide?: Participant['side'];
   otherAgentNotUsed?: boolean;
   otherAgentScore?: number;
   otherAgentFeedback?: string;
+  otherAgentLimitedContact?: boolean;
   recipientIsOtherAgent?: boolean;
   otherWillingness?: Willingness;
   mcId?: Types.ObjectId;
@@ -93,6 +95,8 @@ export function toFeedbackResponse(row: Token, agentNames: Map<string, string>):
           name: row.agentName || agentNames.get(String(agentId)) || 'Agent',
           side: row.agentSide,
           notUsed: row.agentNotUsed,
+          limitedContact:
+            role === 'client' && row.includeAgent && row.agentNotUsed && row.agentLimitedContact,
           skipped: row.includeAgent && !row.agentNotUsed && row.agentScore == null,
         }
       : null,
@@ -102,6 +106,11 @@ export function toFeedbackResponse(row: Token, agentNames: Map<string, string>):
           name: row.otherAgentName || 'Agent',
           side: row.otherAgentSide,
           notUsed: row.otherAgentNotUsed,
+          limitedContact:
+            role === 'client' &&
+            row.includeOtherAgent &&
+            row.otherAgentNotUsed &&
+            row.otherAgentLimitedContact,
           skipped: row.includeOtherAgent && !row.otherAgentNotUsed && row.otherAgentScore == null,
         }
       : null,
@@ -179,6 +188,7 @@ export async function loadFeedbackReport(filters: z.infer<typeof feedbackFilters
     .select(
       'type referralId paymentId inviteKey score targetId recipientName recipientRole submitted submittedAt createdAt sentAt willingness feedback ' +
         'includeAgent includeOtherAgent includeMc agentId agentName agentSide agentNotUsed agentScore agentFeedback mcId mcName mcNotUsed mcScore mcFeedback ' +
+        'agentLimitedContact otherAgentLimitedContact ' +
         'otherAgentId otherAgentName otherAgentSide otherAgentNotUsed otherAgentScore otherAgentFeedback otherWillingness recipientIsOtherAgent',
     )
     .sort({ submittedAt: -1 })

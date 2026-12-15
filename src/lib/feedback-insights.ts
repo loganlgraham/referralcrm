@@ -6,6 +6,7 @@ export type Participant = {
   side?: 'buy' | 'sell' | 'both';
   notUsed?: boolean;
   skipped?: boolean;
+  limitedContact?: boolean;
 };
 export type SurveyRole = 'agent' | 'mc' | 'client';
 export type SurveyOutcome = 'closed' | 'unsuccessful';
@@ -179,6 +180,7 @@ type Individual = Participant & {
   partners: number[];
   sources: string[];
   feedbackSources: string[];
+  limitedContactSources: string[];
 };
 
 export function individualInsights(responses: FeedbackResponse[]) {
@@ -190,7 +192,7 @@ export function individualInsights(responses: FeedbackResponse[]) {
       const role = slot === 'mc' ? 'mc' : 'agent';
       const rating = person.notUsed ? null : response[`${slot}Score`];
       const comment = response[`${slot}Feedback`] || (rating != null && response.feedback);
-      if (rating == null && !comment) continue;
+      if (rating == null && !comment && !person.limitedContact) continue;
       const key = role + person.id;
       const item: Individual = people.get(key) ?? {
         id: person.id,
@@ -200,12 +202,14 @@ export function individualInsights(responses: FeedbackResponse[]) {
         partners: [],
         sources: [],
         feedbackSources: [],
+        limitedContactSources: [],
       };
       if (rating != null) {
         (response.role === 'client' ? item.clients : item.partners).push(rating);
         item.sources.push(response.id);
       }
       if (comment) item.feedbackSources.push(response.id);
+      if (person.limitedContact) item.limitedContactSources.push(response.id);
       people.set(key, item);
     }
   }

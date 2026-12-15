@@ -50,6 +50,8 @@ const npsTokenSchema = new Schema(
     feedback: { type: String, maxlength: 4000 },
     agentFeedback: { type: String, maxlength: 2000 },
     otherAgentFeedback: { type: String, maxlength: 2000 },
+    agentLimitedContact: Boolean,
+    otherAgentLimitedContact: Boolean,
     mcFeedback: { type: String, maxlength: 2000 },
     willingness: { type: String, enum: ['yes', 'maybe', 'no'] },
     otherWillingness: { type: String, enum: ['yes', 'maybe', 'no'] },

@@ -23,7 +23,7 @@ import {
   type SurveyEmail,
   type SurveyRecipient,
 } from '@/lib/survey-invitations';
-import { surveyPrompts } from '@/lib/survey-questions';
+import { limitedContactLabel, surveyPrompts } from '@/lib/survey-questions';
 
 type Choice = SurveyRecipient & {
   selected: boolean;
@@ -125,7 +125,15 @@ function Preview({ deal, person, onChange }: {
             person.role !== 'mc' && prompts.partnership,
             prompts.feedback,
           ].filter(Boolean).map((text, i) => (
-            <li key={i}>{text}</li>
+            <li key={i}>
+              {text}
+              {deal.outcome === 'closed' && (text === prompts.agentFeedback || text === prompts.otherAgentFeedback) && (
+                <span className="mt-1 flex items-center gap-2">
+                  <span aria-hidden className="size-3 shrink-0 rounded-sm border border-border-strong" />
+                  {limitedContactLabel}
+                </span>
+              )}
+            </li>
           ))}
         </ol>
         <p>{prompts.hint}</p>

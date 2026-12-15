@@ -105,14 +105,24 @@ describe('Feedback AI review with simulated responses', () => {
     const joint: FeedbackResponse = {
       ...response,
       agent: { id: 'agent-id', name: 'Sam A.', side: 'buy' },
-      otherAgent: { id: 'private-agent', name: 'Taylor Agent', side: 'sell', notUsed: true },
+      otherAgent: {
+        id: 'private-agent',
+        name: 'Taylor Agent',
+        side: 'sell',
+        notUsed: true,
+        limitedContact: true,
+      },
       feedback: '',
       mcScore: null,
       otherAgentFeedback: 'Taylor Agent replied after I had chosen another agent.',
       mcFeedback: 'My bank offered a better rate than Chris (AFC).',
     };
     const result = await feedbackReview(
-      { ...report, responses: [joint], program: programInsights([joint], []) },
+      {
+        ...report,
+        responses: [joint, { ...joint, id: 'selection-only', otherAgentFeedback: '', mcFeedback: '' }],
+        program: programInsights([joint], []),
+      },
       'closed',
       'How did Taylor Agent do?',
     );
@@ -120,6 +130,8 @@ describe('Feedback AI review with simulated responses', () => {
     expect(messages[1].content).not.toMatch(/Taylor Agent|private-|Chris \(AFC\)/);
     const evidence = JSON.parse(messages[1].content).evidence;
     expect(evidence).toHaveLength(1);
+    expect(evidence[0].otherAgentLimitedContact).toBe(true);
+    expect(evidence[0].agentLimitedContact).toBeUndefined();
     expect(evidence[0].providerChoice).toEqual([
       { slot: 'otherAgent', comment: expect.stringContaining('replied after') },
       { slot: 'mc', comment: expect.stringContaining('better rate') },

@@ -64,6 +64,44 @@ beforeEach(() => {
   (useSearchParams as jest.Mock).mockReturnValue(new URLSearchParams());
 });
 describe('Feedback dashboard', () => {
+  it('finds little or no contact by agent, side and response without counting it as a comment', () => {
+    const client: FeedbackResponse = {
+      ...rows[2],
+      agent: { id: 'A', name: 'Sarah', side: 'buy', notUsed: true, limitedContact: true },
+      otherAgent: { id: 'C', name: 'Lee', side: 'sell', notUsed: true, limitedContact: true },
+      agentScore: null,
+      feedback: '',
+    };
+    const responses = [client, sample];
+    (useSWR as jest.Mock).mockReturnValue({
+      data: {
+        ...report,
+        responses,
+        people: individualInsights(responses),
+        program: programInsights(responses, []),
+      },
+    });
+    render(<FeedbackDashboard />);
+    fireEvent.click(screen.getByRole('button', { name: 'Little or no contact with an agent · 1 response' }));
+    const modal = within(screen.getByRole('dialog'));
+    expect(modal.getByText('Choosing an agent · Sarah · Purchase')).toBeVisible();
+    expect(modal.getByText('Choosing an agent · Lee · Sale')).toBeVisible();
+    expect(modal.queryByText(sample.feedback)).not.toBeInTheDocument();
+    fireEvent.click(modal.getByLabelText('Close'));
+    fireEvent.click(screen.getByRole('tab', { name: 'Individual NPS' }));
+    expect(screen.queryByRole('button', { name: 'View comments for Lee' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Little or no contact with Lee' }));
+    const profile = within(screen.getByRole('dialog'));
+    expect(profile.getByText('Taylor')).toBeVisible();
+    fireEvent.click(profile.getByLabelText('Close'));
+    fireEvent.click(screen.getByRole('tab', { name: 'All feedback' }));
+    fireEvent.change(screen.getByLabelText('Search responses'), {
+      target: { value: 'little or no contact' },
+    });
+    expect(screen.getAllByText('Little or no contact')).toHaveLength(2);
+    expect(screen.queryByText(sample.feedback)).not.toBeInTheDocument();
+  });
+
   it('shows the listing agent profile, skipped ratings and comments about choosing another agent', () => {
     const client: FeedbackResponse = {
       ...rows[2],
