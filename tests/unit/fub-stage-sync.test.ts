@@ -10,7 +10,10 @@ import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
 import { queueFubBuyerStage, retryFubBuyerStages } from '@/lib/server/fub-stage-sync';
 import { readCustomerLink, writeCustomerLink } from '@/lib/server/intelligence-links';
 import { updateFubBuyerStage } from '@/lib/server/live-fub-handoff';
+import { Agent } from '@/models/agent';
 import { IntelligenceLink } from '@/models/intelligence-link';
+import { FubSendAttempt } from '@/models/mock-fub';
+import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
 
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
@@ -19,6 +22,10 @@ jest.mock('@/lib/mongoose', () => ({ connectMongo: jest.fn() }));
 jest.setTimeout(60_000);
 
 const _id = new Types.ObjectId();
+const aha = new Types.ObjectId();
+const oos = new Types.ObjectId();
+const agit = new Types.ObjectId();
+const unknown = new Types.ObjectId();
 const referralId = String(_id);
 const borrower = { referralId, organization: 'AHA' as const, fubAccountId: VERIFIED_FUB_ACCOUNT_ID, participantKey: 'borrower' };
 const sender = { ...borrower, actorId: String(new Types.ObjectId()), at: new Date().toISOString() };
@@ -32,6 +39,12 @@ beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri(), { dbName: 'buyer-stage-fixture' });
   await Promise.all([Referral.init(), IntelligenceLink.init()]);
+  await Promise.all([
+    Agent.collection.insertOne({ _id: aha, email: 'aha@example.com', ahaDesignation: 'AHA' }),
+    Agent.collection.insertOne({ _id: oos, email: 'oos@example.com', ahaDesignation: 'AHA_OOS' }),
+    Agent.collection.insertOne({ _id: agit, email: 'agit@example.com', ahaDesignation: 'AGIT' }),
+    Agent.collection.insertOne({ _id: unknown, email: 'unknown@example.com', ahaDesignation: null }),
+  ]);
 });
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -43,9 +56,12 @@ beforeEach(async () => {
   global.fetch = handoff;
   handoff.mockImplementation(async (_url: URL, options: RequestInit) =>
     Response.json({ ...JSON.parse(String(options.body)).input, changed: true }));
-  await Promise.all([Referral.deleteMany({}), IntelligenceLink.deleteMany({})]);
+  await Promise.all([
+    Referral.deleteMany({}), IntelligenceLink.deleteMany({}), Payment.deleteMany({}), FubSendAttempt.deleteMany({}),
+  ]);
   await Referral.collection.insertOne({
     _id, clientType: 'Both', status: 'Closed', buyStatus: 'Active Lead', sellStatus: 'Closed',
+    buySideAgent: oos, sellSideAgent: aha,
     borrower: { email: 'shared@example.com' }, createdAt: new Date('2026-01-01T12:00:00Z')
   });
 });
@@ -77,6 +93,66 @@ it('signs only the linked person ID and purchase stage, then saves the verified 
     .update('handoff-v1\n' + headers['x-referrio-time'] + '\n' + body).digest('hex'));
   expect((await readCustomerLink(borrower))?.stageSync).toMatchObject({ state: 'confirmed', stage: 'Showing Homes' });
   expect(await retryFubBuyerStages()).toEqual({ sent: 0, skipped: 0, retry: 0 });
+});
+
+it('rejects a stale manual target even on an eligible purchase', async () => {
+  await IntelligenceLink.create({ ...borrower, fubPersonId: 123 });
+  expect(await queueFubBuyerStage(referralId, 123, 'Trash')).toBe(false);
+  expect(background).not.toHaveBeenCalled();
+});
+
+it.each([['AHA', aha], ['unassigned', null], ['undesignated', unknown]] as const)(
+  'does not queue an %s purchase based on the OOS seller or intake channel',
+  async (_, buySideAgent) => {
+    await Referral.updateOne({ _id }, { buySideAgent, sellSideAgent: oos, assignedAgent: oos, ahaBucket: 'AHA_OOS' });
+    await writeCustomerLink({ ...sender, personId: 123 });
+    expect((await readCustomerLink(borrower))?.fubPersonId).toBe(123);
+    expect(await queueFubBuyerStage(referralId)).toBe(false);
+    expect(await queueFubBuyerStage(referralId, 123, 'Showing Homes')).toBe(false);
+    expect(background).not.toHaveBeenCalled();
+    expect(handoff).not.toHaveBeenCalled();
+  },
+);
+
+it('syncs an AGIT purchase with an AHA sale, but stops when the purchase deal itself is AHA', async () => {
+  await Referral.updateOne({ _id }, { buySideAgent: agit, buyStatus: 'Under Contract' });
+  await Payment.collection.insertOne({ referralId: _id, side: 'sell', agentId: aha, status: 'closed' });
+  await writeCustomerLink({ ...sender, personId: 123 });
+  await flush();
+  expect(inputs()).toEqual([{ personId: 123, stage: 'Under Contract' }]);
+  await Payment.collection.insertOne({ referralId: _id, side: 'buy', agentId: aha, status: 'under_contract' });
+  await Referral.updateOne({ _id }, { buySideAgent: oos });
+  expect(await queueFubBuyerStage(referralId, 123)).toBe(false);
+  expect(background).toHaveBeenCalledTimes(1);
+});
+
+it.each(['AHA_OOS', 'AGIT'])('only uses a successful early %s handoff for the same unassigned buyer', async earlyRoute => {
+  await Referral.updateOne({ _id }, { clientType: 'Buyer', buySideAgent: null, sellSideAgent: null });
+  await FubSendAttempt.collection.insertOne({
+    referralId: _id, fixtureRunId: 'aha-production', personId: 123, status: 'pending', earlyRoute,
+  });
+  await writeCustomerLink({ ...sender, personId: 123 });
+  expect(background).not.toHaveBeenCalled();
+  await FubSendAttempt.updateOne({ referralId: _id }, { status: 'success' });
+  expect(await queueFubBuyerStage(referralId)).toBe(true);
+  await flush();
+  await writeCustomerLink({ ...sender, personId: 456 });
+  expect(background).toHaveBeenCalledTimes(1);
+  await Referral.updateOne({ _id }, { buySideAgent: aha });
+  await writeCustomerLink({ ...sender, personId: 123 });
+  expect(background).toHaveBeenCalledTimes(1);
+  expect(inputs()).toEqual([{ personId: 123, stage: 'Showing Homes' }]);
+});
+
+it('discards pending OOS work when the buyer has since been assigned to AHA', async () => {
+  delete process.env.REFERRIO_INTEGRATION_SECRET;
+  await writeCustomerLink({ ...sender, personId: 123 });
+  expect((await readCustomerLink(borrower))?.stageSync).toEqual({ state: 'pending' });
+  await Referral.updateOne({ _id }, { buySideAgent: aha });
+  process.env.REFERRIO_INTEGRATION_SECRET = 'test-only';
+  expect(await retryFubBuyerStages()).toEqual({ sent: 0, skipped: 1, retry: 0 });
+  expect((await readCustomerLink(borrower))?.stageSync).toBeUndefined();
+  expect(handoff).not.toHaveBeenCalled();
 });
 
 it('skips missing, mismatched, non-borrower and preview links, seller-only and deleted referrals', async () => {
@@ -130,6 +206,23 @@ it('keeps the latest purchase when another save occurs during an earlier FUB req
   await flush();
   expect(inputs()).toEqual([{ personId: 123, stage: 'Showing Homes' }, { personId: 123, stage: 'Trash' }]);
   expect((await readCustomerLink(borrower))?.stageSync).toMatchObject({ state: 'confirmed', stage: 'Trash' });
+});
+
+it('leaves a shared contact alone while another active purchase is AHA', async () => {
+  const other = new Types.ObjectId();
+  await Referral.collection.insertOne({
+    _id: other, clientType: 'Buyer', assignedAgent: aha, buyStatus: 'In Communication',
+    borrower: { email: 'shared@example.com' }, createdAt: new Date('2026-01-02T12:00:00Z'),
+  });
+  await IntelligenceLink.create({ ...borrower, referralId: other, fubPersonId: 123 });
+  await writeCustomerLink({ ...sender, personId: 123 });
+  await flush();
+  expect(handoff).not.toHaveBeenCalled();
+  expect((await readCustomerLink(borrower))?.stageSync).toEqual({ state: 'shared' });
+  await Referral.updateOne({ _id: other }, { assignedAgent: agit });
+  await queueFubBuyerStage(referralId);
+  await flush();
+  expect(inputs()).toEqual([{ personId: 123, stage: 'Showing Homes' }]);
 });
 
 it('protects a shared FUB contact when a duplicate referral is marked lost', async () => {

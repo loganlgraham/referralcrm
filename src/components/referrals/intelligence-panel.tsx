@@ -295,7 +295,7 @@ function ActivityBody({
     : sync?.state === 'retry'
       ? 'The buyer’s stage update is delayed. Referrio will retry automatically.'
       : sync?.state === 'shared'
-        ? 'Stage unchanged. Another buyer referral uses this FUB contact. Check both links before moving it to Nurture or Trash.'
+        ? 'Stage unchanged. Another buyer referral uses this FUB contact. Check both links before changing the stage.'
         : null;
   if (activity.status === 'unavailable' || activity.status === 'not_requested') {
     if (activity.status === 'not_requested') return null;

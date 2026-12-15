@@ -1,5 +1,4 @@
 import type { NextRequest } from 'next/server';
-import { fubBuyerStage, type FubBuyerStage, type BuyerProgress } from '@/lib/fub/buyer-stage';
 import { trustedIntelligenceUrl } from '@/lib/intelligence/remote';
 import { sameOriginRequest, type IntelligenceOrg } from '@/lib/intelligence/panel';
 import { fubReferralRoute, routingAgent, type RoutingSource } from '@/lib/referral-routing';
@@ -19,7 +18,6 @@ export async function loadAuthorized(referralId: string): Promise<
       accountId: string;
       configured: boolean;
       isAdmin: boolean;
-      buyerStage: FubBuyerStage | null;
       referralId: string;
       userId: string;
       agentId: string | null;
@@ -33,9 +31,8 @@ export async function loadAuthorized(referralId: string): Promise<
   if (!session?.user?.id) return { ok: false, status: 401, reason: 'unauthenticated' };
   await connectMongo();
   const referral = await Referral.findById(referralId).select(
-    'org origin clientType ahaBucket inboundEmail assignedAgent buySideAgent sellSideAgent deletedAt ' +
-    'dealSide status buyStatus buyLostReason lostReason buyContactAttempted'
-  ).populate('assignedAgent buySideAgent sellSideAgent', 'name ahaDesignation').lean<RoutingSource & BuyerProgress & {
+    'org origin clientType ahaBucket inboundEmail assignedAgent buySideAgent sellSideAgent deletedAt'
+  ).populate('assignedAgent buySideAgent sellSideAgent', 'name ahaDesignation').lean<RoutingSource & {
     org?: string;
     deletedAt?: Date;
     sellSideAgent?: { _id?: Types.ObjectId; name?: string } | Types.ObjectId | null;
@@ -64,7 +61,6 @@ export async function loadAuthorized(referralId: string): Promise<
     organization,
     accountId,
     isAdmin: role === 'admin',
-    buyerStage: fubBuyerStage(referral),
     configured: Boolean(configuredAccountId && secret && url),
     referralId,
     userId: userId ?? '',

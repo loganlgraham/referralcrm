@@ -1,5 +1,5 @@
 import { allowedMutation, loadAuthorized } from '@/lib/server/referral-fub-context';
-import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
+import { queueFubBuyerStage, readFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { confirmsBuyerStage } from '@/lib/fub/buyer-stage';
 import { liveFubEnabled, getFubAgentChoices } from '@/lib/server/live-fub-handoff';
 import { NextRequest, NextResponse } from 'next/server';
@@ -51,16 +51,21 @@ export async function GET(request: NextRequest, context: RouteContext): Promise<
       agentsDiffer: false,
     }));
   }
-  const remote = await fetchCustomerIntelligence({
-    organization: loaded.organization,
-    fubAccountId: loaded.accountId,
-    referralId: loaded.referralId,
-    participantKey: 'borrower',
-    personId: link.fubPersonId,
-    secret: loaded.secret,
-    url: loaded.url,
-    fresh: request.nextUrl.searchParams.get('retry') === '1',
-  });
+  const [remote, buyerStage] = await Promise.all([
+    fetchCustomerIntelligence({
+      organization: loaded.organization,
+      fubAccountId: loaded.accountId,
+      referralId: loaded.referralId,
+      participantKey: 'borrower',
+      personId: link.fubPersonId,
+      secret: loaded.secret,
+      url: loaded.url,
+      fresh: request.nextUrl.searchParams.get('retry') === '1',
+    }),
+    liveFubEnabled() && (loaded.isAdmin || link.stageSync)
+      ? readFubBuyerStage(loaded.referralId, link.fubPersonId).catch(() => null)
+      : null,
+  ]);
   if (remote.state === 'unavailable') {
     logRead({
       referralId: loaded.referralId,
@@ -73,16 +78,17 @@ export async function GET(request: NextRequest, context: RouteContext): Promise<
     logRead({ referralId: loaded.referralId, personId: link.fubPersonId, outcome: remote.state, reason: 'not_found' });
   }
   const customer = remote.state === 'ready' || remote.state === 'incomplete' || remote.state === 'no_records' ? remote : null;
-  const currentStage = link.stageSync?.state === 'confirmed' ? link.stageSync.stage : customer?.personStage;
-  const stageTarget = loaded.isAdmin && loaded.buyerStage && liveFubEnabled() && currentStage &&
-    !confirmsBuyerStage(loaded.buyerStage, currentStage, false) ? loaded.buyerStage : undefined;
+  const stageSync = buyerStage ? link.stageSync : undefined;
+  const currentStage = stageSync?.state === 'confirmed' ? stageSync.stage : customer?.personStage;
+  const stageTarget = loaded.isAdmin && buyerStage && currentStage &&
+    !confirmsBuyerStage(buyerStage, currentStage, false) ? buyerStage : undefined;
   const differ = customer
     ? agentsDiffer(loaded.referrioAgent, customer.fubAssignedUser?.name ?? null, agentLink?.fubUserId ?? null, customer.fubAssignedUser?.id ?? null)
     : false;
   return json(panelFromRead({
     participantKey: 'borrower',
     personId: link.fubPersonId,
-    stageSync: link.stageSync,
+    stageSync,
     stageTarget,
     referrioAgent: loaded.referrioAgent,
     remote,
@@ -99,9 +105,9 @@ export async function POST(request: NextRequest, context: RouteContext): Promise
     return json({ error: 'Stage sync is unavailable.' }, { status: 503 });
   }
   const body = await request.json().catch(() => null);
-  if (!viewer.buyerStage || body?.expectedStage !== viewer.buyerStage ||
+  if (typeof body?.expectedStage !== 'string' ||
       !Number.isSafeInteger(body?.expectedPersonId) || body.expectedPersonId <= 0 ||
-      !await queueFubBuyerStage(viewer.referralId, body.expectedPersonId)) {
+      !await queueFubBuyerStage(viewer.referralId, body.expectedPersonId, body.expectedStage)) {
     return json({ error: 'Could not queue the update. Refresh and check the linked buyer.' }, { status: 409 });
   }
   return json({ queued: true }, { status: 202 });
