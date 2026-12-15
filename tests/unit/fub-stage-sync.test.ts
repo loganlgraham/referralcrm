@@ -31,7 +31,7 @@ let mongo: MongoMemoryServer;
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri(), { dbName: 'buyer-stage-fixture' });
-  await IntelligenceLink.init();
+  await Promise.all([Referral.init(), IntelligenceLink.init()]);
 });
 beforeEach(async () => {
   jest.clearAllMocks();
@@ -44,7 +44,10 @@ beforeEach(async () => {
   handoff.mockImplementation(async (_url: URL, options: RequestInit) =>
     Response.json({ ...JSON.parse(String(options.body)).input, changed: true }));
   await Promise.all([Referral.deleteMany({}), IntelligenceLink.deleteMany({})]);
-  await Referral.collection.insertOne({ _id, clientType: 'Both', status: 'Closed', buyStatus: 'Active Lead', sellStatus: 'Closed' });
+  await Referral.collection.insertOne({
+    _id, clientType: 'Both', status: 'Closed', buyStatus: 'Active Lead', sellStatus: 'Closed',
+    borrower: { email: 'shared@example.com' }, createdAt: new Date('2026-01-01T12:00:00Z')
+  });
 });
 afterEach(async () => {
   await Promise.all(background.mock.calls.map(([promise]) => promise));
@@ -131,7 +134,10 @@ it('keeps the latest purchase when another save occurs during an earlier FUB req
 
 it('protects a shared FUB contact when a duplicate referral is marked lost', async () => {
   const other = new Types.ObjectId();
-  await Referral.collection.insertOne({ _id: other, clientType: 'Buyer', buyStatus: 'Under Contract' });
+  await Referral.collection.insertOne({
+    _id: other, clientType: 'Buyer', buyStatus: 'Under Contract',
+    borrower: { email: 'shared@example.com' }, createdAt: new Date('2026-01-02T12:00:00Z')
+  });
   await IntelligenceLink.create({ ...borrower, referralId: other, fubPersonId: 123 });
   await Referral.updateOne({ _id }, { buyStatus: 'Lost', buyLostReason: 'duplicate_or_invalid' });
   await writeCustomerLink({ ...sender, personId: 123 });

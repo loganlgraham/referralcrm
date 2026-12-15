@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, jest } from '@jest/globals';
 import { NextRequest } from 'next/server';
 import { Types } from 'mongoose';
 import { GET } from '@/app/api/dashboard/route';
+import { getCurrentSession } from '@/lib/auth';
 import { Agent } from '@/models/agent';
 
 /** Mongoose-style query: every builder method chains, and awaiting it resolves to `value`. */
@@ -146,6 +147,68 @@ describe('report metric populations', () => {
     ...overrides
   });
   const request = () => GET(new NextRequest('http://localhost/api/dashboard?timeframe=month'));
+
+  it('matches the lost referral KPI by loss date and network, including missing and inferred reasons', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const assignedAgent = new Types.ObjectId();
+    const otherAgent = new Types.ObjectId();
+    agentsFixture = [
+      { _id: assignedAgent, name: 'AHA Test', ahaDesignation: 'AHA' },
+      { _id: otherAgent, name: 'OOS Test', ahaDesignation: 'AHA_OOS' }
+    ];
+    const lost = { status: 'Lost', assignedAgent, statusLastUpdated: reportDate };
+    const latest = makeReferral({
+      ...lost, borrower: { name: '  Avery Jones  ' }, lostReason: 'never_connected'
+    });
+    referralsFixture = [
+      makeReferral({ ...lost, statusLastUpdated: new Date('2026-12-01T07:00:00Z'), lostReason: 'other' }),
+      makeReferral({ ...lost, statusLastUpdated: null, updatedAt: new Date('2026-12-02T07:00:00Z') }),
+      makeReferral({
+        ...lost, statusLastUpdated: new Date('2026-12-04T07:00:00Z'),
+        lostReason: 'never_connected', lostReasonSource: 'inferred'
+      }),
+      latest,
+      makeReferral({ ...lost, statusLastUpdated: new Date('2026-12-01T06:59:59Z') }),
+      makeReferral({ ...lost, assignedAgent: otherAgent }),
+      makeReferral({ ...lost, status: 'Active Lead', lostReason: 'other' }),
+      makeReferral({ ...lost, status: 'Terminated' })
+    ];
+
+    const response = await GET(new NextRequest('http://localhost/api/dashboard?timeframe=month&network=AHA'));
+    const { main, agent } = await response.json();
+    expect(main.summary.totalReferrals).toBe(0);
+    expect(main.summary.lostReferrals).toBe(4);
+    expect(agent.lostAttribution.totalCount).toBe(4);
+    expect(main.lostReferrals.breakdown).toEqual([
+      { label: 'Never able to reach the borrower', value: 2, percentage: 50 },
+      { label: 'Other', value: 1, percentage: 25 },
+      { label: 'Reason not recorded', value: 1, percentage: 25 }
+    ]);
+    expect(main.lostReferrals.referrals).toMatchObject([
+      { referralId: latest._id.toString(), borrowerName: 'Avery Jones', lostAt: reportDate.toISOString(),
+        reasonLabel: 'Never able to reach the borrower', reasonInferred: false, dateEstimated: false },
+      { reasonLabel: 'Never able to reach the borrower', reasonInferred: true },
+      { reasonLabel: 'Reason not recorded', dateEstimated: true },
+      { reasonLabel: 'Other', dateEstimated: false }
+    ]);
+  });
+
+  it('keeps the new loss details on the admin dashboard only', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const agent = { _id: new Types.ObjectId(), name: 'AHA Test', ahaDesignation: 'AHA' };
+    agentsFixture = [agent];
+    referralsFixture = [
+      makeReferral({ status: 'Lost', assignedAgent: agent._id, statusLastUpdated: reportDate, lostReason: 'other' })
+    ];
+    jest.mocked(getCurrentSession).mockResolvedValueOnce({
+      user: { id: 'agent-1', role: 'agent', name: agent.name, email: 'agent@example.com' },
+      expires: '2027-01-01T00:00:00Z'
+    });
+    jest.mocked(Agent.findOne).mockReturnValueOnce(chainableQuery(agent) as never);
+    const { main } = await (await request()).json();
+    expect(main.summary.lostReferrals).toBe(1);
+    expect(main.lostReferrals).toEqual({ breakdown: [], referrals: [] });
+  });
 
   it('uses current non-overlapping shopping and contract populations regardless of date range', async () => {
     jest.useFakeTimers().setSystemTime(reportDate);

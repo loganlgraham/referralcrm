@@ -17,7 +17,8 @@ import { fetcher } from '@/utils/fetcher';
 import { FubDashboard } from '@/components/dashboard/fub-dashboard';
 import { formatCurrency, formatDate, formatNumber } from '@/utils/formatters';
 import { Info, Trash2 } from 'lucide-react';
-import { dashCardClasses } from '@/components/dashboard/dashboard-ui';
+import { dashCardClasses, DashboardViewButtons } from '@/components/dashboard/dashboard-ui';
+import { DashboardLossCards, type DashboardLossData, type LossView } from '@/components/dashboard/dashboard-loss-cards';
 import { Modal } from '@/components/ui/modal';
 import { PageHeader } from '@/components/ui/page-header';
 import { sectionLabelClasses } from '@/components/ui/section-label';
@@ -358,20 +359,7 @@ interface DashboardResponse {
         updatedAt?: string;
       }[];
     };
-    terminatedDeals: {
-      breakdown: { label: string; value: number; percentage: number }[];
-      totalLostReferralFeeCents: number;
-      totalDeals: number;
-      deals: {
-        id: string;
-        reasonKey: string;
-        reasonLabel: string;
-        lostReferralFeeCents: number;
-        mcName: string;
-        agentName: string;
-      }[];
-    };
-  };
+  } & DashboardLossData;
   mc: {
     requestTrend: {
       all: TrendPoint[];
@@ -1075,146 +1063,6 @@ function MultiLineChartCard({
   );
 }
 
-function PieChartCard({
-  title,
-  data,
-  helper
-}: {
-  title: string;
-  data: { label: string; value: number; percentage?: number }[];
-  helper?: string;
-}) {
-  const total = data.reduce((sum, item) => sum + item.value, 0);
-  // Distinct hues rather than five shades of one, so adjacent slices stay
-  // tellable apart at small sizes.
-  const colors = [
-    'hsl(var(--info))',
-    'hsl(var(--accent))',
-    'hsl(var(--success))',
-    'hsl(var(--signal))',
-    'hsl(var(--warning))'
-  ];
-
-  const describeArc = (startAngle: number, endAngle: number, radius: number, cx: number, cy: number) => {
-    const start = {
-      x: cx + radius * Math.cos(startAngle),
-      y: cy + radius * Math.sin(startAngle)
-    };
-    const end = {
-      x: cx + radius * Math.cos(endAngle),
-      y: cy + radius * Math.sin(endAngle)
-    };
-    const largeArcFlag = endAngle - startAngle <= Math.PI ? 0 : 1;
-    return `M ${cx} ${cy} L ${start.x} ${start.y} A ${radius} ${radius} 0 ${largeArcFlag} 1 ${end.x} ${end.y} Z`;
-  };
-
-  const sliceAngles = data.reduce<number[]>((angles, item) => {
-    const startAngle = angles[angles.length - 1];
-    return [...angles, startAngle + (total > 0 ? (item.value / total) * Math.PI * 2 : 0)];
-  }, [-Math.PI / 2]);
-
-  return (
-    <div className={dashCardClasses}>
-      <div className="flex items-start justify-between gap-3">
-        <div>
-          <p className="text-eyebrow text-foreground-subtle">{title}</p>
-          {helper ? <p className="text-xs text-foreground-subtle">{helper}</p> : null}
-        </div>
-        <p className="text-xs font-semibold text-foreground-muted">{total > 0 ? `${formatNumber(total)} deals` : '—'}</p>
-      </div>
-      {total > 0 ? (
-        <div className="mt-4 grid gap-4 sm:grid-cols-[1fr,1.2fr] sm:items-center">
-          <div className="flex justify-center">
-            <svg viewBox="0 0 160 160" className="h-48 w-48">
-              {data.map((item, index) => {
-                const startAngle = sliceAngles[index];
-                const endAngle = sliceAngles[index + 1];
-                const path = describeArc(startAngle, endAngle, 70, 80, 80);
-                return (
-                  <path
-                    key={`${item.label}-${index}`}
-                    d={path}
-                    fill={colors[index % colors.length]}
-                    stroke="#ffffff"
-                    strokeWidth={1}
-                  />
-                );
-              })}
-            </svg>
-          </div>
-          <div className="space-y-2">
-            {data.map((item, index) => {
-              const resolvedPercentage = item.percentage ?? (total ? (item.value / total) * 100 : 0);
-              return (
-                <div key={`${item.label}-${index}`} className="flex items-center justify-between gap-3 text-sm text-foreground-muted">
-                  <div className="flex items-center gap-2">
-                    <span
-                      className="h-3 w-3 rounded-sm"
-                      style={{ backgroundColor: colors[index % colors.length] }}
-                      aria-hidden
-                    />
-                    <span className="font-medium text-foreground">{item.label}</span>
-                  </div>
-                  <span className="text-foreground-muted">{`${formatNumber(item.value)} (${resolvedPercentage.toFixed(1)}%)`}</span>
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      ) : (
-        <div className="mt-6 flex h-40 items-center justify-center rounded-md bg-surface-muted text-sm text-foreground-subtle">
-          No terminated deals recorded this period.
-        </div>
-      )}
-    </div>
-  );
-}
-
-function TerminatedDealsList({
-  deals,
-  totalLostReferralFeeCents,
-  totalDeals
-}: {
-  deals: DashboardResponse['main']['terminatedDeals']['deals'];
-  totalLostReferralFeeCents: number;
-  totalDeals: number;
-}) {
-  return (
-    <div className={cn(dashCardClasses, 'flex h-full min-h-0 flex-col')}>
-      <div className="flex items-baseline justify-between gap-3">
-        <div>
-          <p className="text-eyebrow text-foreground-subtle">Terminated deals</p>
-          <p className="text-numeric mt-2 text-2xl font-semibold tracking-[-0.02em] text-foreground">{formatCurrency(totalLostReferralFeeCents)}</p>
-          <p className="text-xs text-foreground-subtle">{formatNumber(totalDeals)} lost deals</p>
-        </div>
-      </div>
-
-      <div className="mt-4 min-h-0 flex-1">
-        {deals.length ? (
-          <div
-            className="h-full divide-y divide-border overflow-y-auto"
-            aria-label="Scrollable list: terminated deals"
-          >
-            {deals.map((deal) => (
-              <div key={deal.id} className="flex items-start justify-between gap-3 py-3">
-                <div className="min-w-0">
-                  <p className="truncate text-sm font-semibold text-foreground">{deal.mcName}, {deal.agentName}</p>
-                  <p className="text-xs text-foreground-subtle">{deal.reasonLabel}</p>
-                </div>
-                <p className="whitespace-nowrap text-sm font-semibold text-danger">
-                  {formatCurrency(deal.lostReferralFeeCents)}
-                </p>
-              </div>
-            ))}
-          </div>
-        ) : (
-          <p className="py-6 text-center text-sm text-foreground-subtle">No terminated deals this period.</p>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function ConversionFunnelCard({
   stages,
   terminal,
@@ -1373,26 +1221,7 @@ function RankedListTabs({ views }: { views: RankedListView[] }) {
 
   return (
     <div className={dashCardClasses}>
-      <div className="flex flex-wrap items-center gap-2">
-        {views.map((view) => {
-          const isActive = view.id === activeView.id;
-          return (
-            <button
-              key={view.id}
-              type="button"
-              onClick={() => setActiveId(view.id)}
-              className={cn(
-                buttonClasses({ variant: 'secondary', size: 'sm' }),
-                isActive
-                  ? 'bg-primary text-white shadow-none ring-0 hover:bg-primary hover:text-white'
-                  : 'text-foreground-muted'
-              )}
-            >
-              {view.label}
-            </button>
-          );
-        })}
-      </div>
+      <DashboardViewButtons views={views} activeId={activeView.id} onChange={setActiveId} />
       <div className="mt-4">
         <RankedListBody
           items={activeView.items}
@@ -2188,12 +2017,16 @@ function describePeriodChange({
 
 function MainDashboard({
   data,
+  lossView,
+  onLossViewChange,
   canEditPreApprovals,
   onPreApprovalSaved,
   networkFilter,
   timeframe
 }: {
   data: DashboardResponse['main'];
+  lossView: LossView;
+  onLossViewChange: (view: LossView) => void;
   canEditPreApprovals: boolean;
   onPreApprovalSaved: () => void;
   networkFilter: NetworkOption[];
@@ -2495,22 +2328,12 @@ function MainDashboard({
         onSaved={onPreApprovalSaved}
       />
 
-      <div className="grid gap-4 lg:grid-cols-2">
-        <PieChartCard
-          title="Terminated deals by reason"
-          data={data.terminatedDeals.breakdown}
-          helper="Distribution of terminated deals"
-        />
-        <div className="min-w-0 lg:relative lg:min-h-0">
-          <div className="lg:absolute lg:inset-0">
-            <TerminatedDealsList
-              deals={data.terminatedDeals.deals}
-              totalLostReferralFeeCents={data.terminatedDeals.totalLostReferralFeeCents}
-              totalDeals={data.terminatedDeals.totalDeals}
-            />
-          </div>
-        </div>
-      </div>
+      <DashboardLossCards
+        view={lossView}
+        onViewChange={onLossViewChange}
+        terminatedDeals={data.terminatedDeals}
+        lostReferrals={data.lostReferrals}
+      />
 
       <Modal
         isOpen={dealsLostModal !== null}
@@ -3732,6 +3555,8 @@ function AdminDashboard({ data }: { data: DashboardResponse['admin'] }) {
 }
 
 export function DashboardTabs() {
+  // Keep the selected view when a timeframe or network change reloads the cards.
+  const [lossView, setLossView] = useState<LossView>('terminated');
   const [activeTab, setActiveTab] = useState<(typeof TAB_OPTIONS)[number]['value']>('main');
   const [timeframe, setTimeframe] = useState<TimeframeKey>('month');
   const [customRange, setCustomRange] = useState<DateRange>(() => getPresetRange('month'));
@@ -3921,6 +3746,8 @@ export function DashboardTabs() {
           {activeTab === 'main' ? (
             <MainDashboard
               data={data.main}
+              lossView={lossView}
+              onLossViewChange={setLossView}
               canEditPreApprovals={canViewGlobal}
               onPreApprovalSaved={handlePreApprovalSaved}
               networkFilter={selectedNetworks}

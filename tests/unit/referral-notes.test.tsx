@@ -175,6 +175,45 @@ describe('ReferralNotes', () => {
     expect(mockToastCustom).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps an inferred reason visible once as the matching status is expanded', () => {
+    swrResponses.set('/api/referrals/lost/activities', {
+      data: [
+        ...Array.from({ length: 5 }, (_, index) => ({
+          _id: `activity-${index}`,
+          actor: 'Admin',
+          channel: 'note',
+          content: 'A later note',
+          createdAt: '2026-04-02T13:00:00.000Z',
+        })),
+        {
+          _id: 'activity-lost',
+          actor: 'Agent',
+          channel: 'status',
+          content: 'Status changed from Paired to Lost',
+          createdAt: '2026-04-01T13:00:00.000Z',
+          loss: { label: 'Never able to reach the borrower', inferred: true, current: true },
+        },
+      ],
+    });
+    render(<ReferralTimeline referralId="lost" currentLostReason="Never able to reach the borrower" inferred />);
+
+    expect(screen.queryByText('Status changed from Paired to Lost')).not.toBeInTheDocument();
+    expect(screen.getByText(/Never able to reach the borrower \(inferred\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Show all activity/ }));
+    const row = screen.getAllByRole('listitem')[5];
+    expect(row).toHaveTextContent('Status changed from Paired to Lost');
+    expect(row).toHaveTextContent('Never able to reach the borrower (inferred)');
+    expect(screen.getAllByText('Lost reason')).toHaveLength(1);
+  });
+
+  it('keeps the saved lost reason visible on an import without a status activity', () => {
+    swrResponses.set('/api/referrals/import/activities', { data: [] });
+    render(<ReferralTimeline referralId="import" currentLostReason="Looking outside our area" />);
+
+    expect(screen.getByText(/Looking outside our area/)).toBeInTheDocument();
+    expect(screen.queryByRole('listitem')).not.toBeInTheDocument();
+  });
+
   it('shows no stored notes while the timeline still shows note audit entries', () => {
     swrResponses.set('/api/referrals/ref-3/activities', {
       data: [

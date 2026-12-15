@@ -1,4 +1,4 @@
-import { LOST_REASON_LABELS, normalizeLostReason, normalizeReferralStatus, type ReferralStatus } from '@/constants/referrals';
+import { getLostReasonLabel, normalizeReferralStatus, type ReferralStatus } from '@/constants/referrals';
 
 export const FUNNEL_STAGE_ORDER = [
   'New Lead',
@@ -118,13 +118,6 @@ interface PerReferralAnalysis {
   lostReason: string | null;
 }
 
-function recordedLostReason(value: unknown): string | null {
-  if (typeof value !== 'string' || !value.trim()) return null;
-  const reason = value.trim();
-  const knownReason = normalizeLostReason(reason);
-  return knownReason ? LOST_REASON_LABELS[knownReason] : reason;
-}
-
 function analyzeReferral(
   referral: FunnelReferralInput,
   closedSet: Set<string>
@@ -233,7 +226,7 @@ function analyzeReferral(
   let lostReason: string | null = null;
   if (terminalOutcome === 'Lost') {
     if (currentNormalized === 'Lost') {
-      lostReason = recordedLostReason(referral.lostReason);
+      lostReason = getLostReasonLabel(referral.lostReason);
     } else {
       // Reopened referrals still belong to the funnel's historical Lost total.
       // Recover the reason only from their most recent lost episode, including
@@ -248,9 +241,9 @@ function analyzeReferral(
           .sort((a, b) => a.date.getTime() - b.date.getTime());
         const latestReason = reasonChanges[reasonChanges.length - 1];
         if (latestReason) {
-          lostReason = recordedLostReason(latestReason.newValue) ??
+          lostReason = getLostReasonLabel(latestReason.newValue) ??
             (reopenedAt && latestReason.date.getTime() === reopenedAt.getTime()
-              ? recordedLostReason(latestReason.previousValue) : null);
+              ? getLostReasonLabel(latestReason.previousValue) : null);
         }
       }
     }

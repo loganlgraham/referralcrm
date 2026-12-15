@@ -4,7 +4,7 @@ import useSWR from 'swr';
 import { fetcher } from '@/utils/fetcher';
 import { formatInTimeZone } from 'date-fns-tz';
 import { SLA_TIME_ZONE } from '@/utils/sla-insights';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import { EmptyState } from '@/components/ui/empty-state';
 import { railCardClasses, railTitleClasses } from '@/components/referrals/referral-rail';
 
@@ -15,6 +15,7 @@ interface Activity {
   channel: string;
   content: string;
   createdAt: string;
+  loss?: { label: string | null; inferred: boolean; current: boolean };
 }
 
 const channelChipClasses: Record<string, string> = {
@@ -41,7 +42,28 @@ const resolveChannelChip = (channel: string) =>
 const resolveChannelDot = (channel: string) =>
   channelDotClasses[channel.trim().toLowerCase()] ?? 'bg-foreground-subtle';
 
-export function ReferralTimeline({ referralId }: { referralId: string }) {
+function LossReason({ label, inferred }: { label: string | null; inferred: boolean }) {
+  return (
+    <p className="mt-1 break-words text-sm text-foreground-muted">
+      {label ? (
+        <>
+          <span className="font-semibold text-foreground">Lost reason</span> · {label}
+          {inferred ? ' (inferred)' : null}
+        </>
+      ) : 'Reason not recorded'}
+    </p>
+  );
+}
+
+export function ReferralTimeline({
+  referralId,
+  currentLostReason,
+  inferred = false,
+}: {
+  referralId: string;
+  currentLostReason?: string | null;
+  inferred?: boolean;
+}) {
   const { data, error, isLoading } = useSWR<Activity[]>(
     `/api/referrals/${referralId}/activities`,
     fetcher,
@@ -53,10 +75,10 @@ export function ReferralTimeline({ referralId }: { referralId: string }) {
   const activities = Array.isArray(data) ? data : [];
   const hasActivity = activities.length > 0;
   const [showAll, setShowAll] = useState(false);
-  const visibleActivities = useMemo(
-    () => (showAll ? activities : activities.slice(0, 5)),
-    [activities, showAll]
-  );
+  const visibleActivities = showAll ? activities : activities.slice(0, 5);
+  // Keep the reason visible when the status row is collapsed or was never logged on an import.
+  const currentLoss = activities.find((activity) => activity.loss?.current);
+  const summary = currentLoss?.loss ?? (currentLostReason ? { label: currentLostReason, inferred } : null);
   const canShowToggle = activities.length > 5;
 
   return (
@@ -73,6 +95,11 @@ export function ReferralTimeline({ referralId }: { referralId: string }) {
         ) : null}
       </div>
       <div className="mt-4">
+        {data && summary && (!currentLoss || !visibleActivities.includes(currentLoss)) ? (
+          <div className="mb-3">
+            <LossReason {...summary} />
+          </div>
+        ) : null}
         {isLoading && <p className="text-sm text-foreground-subtle">Loading activity…</p>}
         {error && !isLoading && (
           <p className="text-sm text-danger">We couldn’t load recent activity. Please refresh to try again.</p>
@@ -124,6 +151,7 @@ export function ReferralTimeline({ referralId }: { referralId: string }) {
                         </span>
                       </div>
                       <p className="mt-1 break-words text-sm leading-relaxed text-foreground-muted">{activity.content}</p>
+                      {activity.loss ? <LossReason {...activity.loss} /> : null}
                     </div>
                   </li>
                 );

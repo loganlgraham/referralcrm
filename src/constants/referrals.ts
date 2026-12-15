@@ -136,6 +136,14 @@ export function normalizeLostReason(reason?: string | null): LostReason | null {
   return LOST_REASON_VALUES.includes(reason as LostReason) ? (reason as LostReason) : null;
 }
 
+/** Preserve older free-text reasons while translating current reason codes. */
+export function getLostReasonLabel(value: unknown): string | null {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const reason = value.trim();
+  const knownReason = normalizeLostReason(reason);
+  return knownReason ? LOST_REASON_LABELS[knownReason] : reason;
+}
+
 export const DEFAULT_AGENT_COMMISSION_BPS = 300;
 export const DEFAULT_REFERRAL_FEE_BPS = 2500;
 

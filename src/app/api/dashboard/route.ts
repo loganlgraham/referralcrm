@@ -22,8 +22,10 @@ import { connectMongo } from '@/lib/mongoose';
 import { getCurrentSession } from '@/lib/auth';
 import {
   DEFAULT_AGENT_COMMISSION_BPS,
+  getLostReasonLabel,
   LOST_REASON_LABELS,
-  type LostReason
+  type LostReason,
+  type LostReasonSource
 } from '@/constants/referrals';
 import { zipToState, inferStateFromLocationText } from '@/utils/location';
 import { Referral } from '@/models/referral';
@@ -223,6 +225,7 @@ interface DashboardReferral {
   lender?: Types.ObjectId | null;
   status?: string;
   lostReason?: string | null;
+  lostReasonSource?: LostReasonSource | null;
   preApprovalAmountCents?: number;
   stageOnTransfer?: string | null;
   initialNotes?: string;
@@ -678,6 +681,22 @@ function createDashboardContext(request: NextRequest): DashboardRequestContext {
   };
 }
 
+function lossDate(referral: DashboardReferral) {
+  return referral.statusLastUpdated ?? referral.updatedAt ?? referral.createdAt;
+}
+
+function reasonBreakdown(rows: { reasonLabel: string }[]) {
+  const counts = new Map<string, number>();
+  for (const { reasonLabel } of rows) {
+    counts.set(reasonLabel, (counts.get(reasonLabel) ?? 0) + 1);
+  }
+  return Array.from(counts, ([label, value]) => ({
+    label,
+    value,
+    percentage: (value / rows.length) * 100
+  })).sort((a, b) => b.value - a.value || a.label.localeCompare(b.label));
+}
+
 function computeAverage(values: number[]): number {
   if (!values.length) return 0;
   const total = values.reduce((sum, value) => sum + value, 0);
@@ -919,6 +938,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
           trend: [],
           entries: []
         },
+        lostReferrals: { breakdown: [], referrals: [] },
         terminatedDeals: {
           breakdown: [],
           totalLostReferralFeeCents: 0,
@@ -1034,7 +1054,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     ...referralMatch,
   })
     .select(
-      'createdAt updatedAt referralDate status lostReason statusLastUpdated referralFeeDueCents referralFeeBasisPoints commissionBasisPoints estPurchasePriceCents preApprovalAmountCents stageOnTransfer initialNotes notes.content notes.createdAt assignedAgent buySideAgent sellSideAgent lender org ahaBucket inboundEmail.channel inboundEmail.routeHint inboundEmail.messageId propertyAddress propertyCity propertyState propertyPostalCode borrowerCurrentAddress closedPriceCents source endorser origin dealSide clientType sla lookingInZip lookingInZips loanFileNumber borrower.name audit.field audit.previousValue audit.newValue audit.timestamp'
+      'createdAt updatedAt referralDate status lostReason lostReasonSource statusLastUpdated referralFeeDueCents referralFeeBasisPoints commissionBasisPoints estPurchasePriceCents preApprovalAmountCents stageOnTransfer initialNotes notes.content notes.createdAt assignedAgent buySideAgent sellSideAgent lender org ahaBucket inboundEmail.channel inboundEmail.routeHint inboundEmail.messageId propertyAddress propertyCity propertyState propertyPostalCode borrowerCurrentAddress closedPriceCents source endorser origin dealSide clientType sla lookingInZip lookingInZips loanFileNumber borrower.name audit.field audit.previousValue audit.newValue audit.timestamp'
     )
     .lean<DashboardReferral[]>()
     .exec();
@@ -1455,12 +1475,11 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     };
   });
   
-  const lostReferrals = referralsByNetwork.filter((referral) => {
-    if (referral.status !== 'Lost') {
-      return false;
-    }
-    return isWithinTimeframe(referral.statusLastUpdated ?? referral.updatedAt ?? referral.createdAt);
-  });
+  // The main dashboard counts current losses by status date, independent of the
+  // received-date cohort and historical outcomes used by the conversion funnel.
+  const lostReferrals = referralsByNetwork.filter(
+    (referral) => referral.status === 'Lost' && isWithinTimeframe(lossDate(referral))
+  );
   const now = new Date();
   const mountainNow = utcToZonedTime(now, DASHBOARD_TIME_ZONE);
   const startOfCurrentMonth = zonedTimeToUtc(startOfMonth(mountainNow), DASHBOARD_TIME_ZONE);
@@ -3424,10 +3443,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // are reported separately as lead quality.
   const agentLostDealsMap = new Map<string, number>();
   const agentUnattributableLostMap = new Map<string, number>();
-  referralsByNetwork.forEach((referral) => {
-    if (referral.status !== 'Lost') return;
-    const lostAt = referral.statusLastUpdated ?? referral.updatedAt ?? referral.createdAt;
-    if (!isWithinTimeframe(lostAt)) return;
+  lostReferrals.forEach((referral) => {
     const key = referral.assignedAgent ? referral.assignedAgent.toString() : 'unassigned';
     const target = isAttributableLoss(referral) ? agentLostDealsMap : agentUnattributableLostMap;
     target.set(key, (target.get(key) ?? 0) + 1);
@@ -3600,12 +3616,6 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   // Lead-quality view: losses we did not charge to the agent, grouped by the MC and
   // the lead source that sent them. Repeat "already had an agent" from one source is
   // a source problem, not an agent problem.
-  const lostInTimeframe = referralsByNetwork.filter((referral) => {
-    if (referral.status !== 'Lost') return false;
-    const lostAt = referral.statusLastUpdated ?? referral.updatedAt ?? referral.createdAt;
-    return isWithinTimeframe(lostAt);
-  });
-
   const unattributableByMcMap = new Map<string, number>();
   const unattributableBySourceMap = new Map<string, number>();
   const unattributableByReasonMap = new Map<string, number>();
@@ -3613,7 +3623,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   let unattributableLostCount = 0;
   let classifiedLostCount = 0;
 
-  lostInTimeframe.forEach((referral) => {
+  lostReferrals.forEach((referral) => {
     if (referral.lostReason) {
       classifiedLostCount += 1;
     }
@@ -4397,24 +4407,16 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     })
     .sort((a, b) => b.daysSinceActivity - a.daysSinceActivity);
 
-  const terminatedDealsByReason = terminatedWithinNetwork.reduce((map, payment) => {
-    const reason = payment.terminatedReason ?? 'unknown';
-    map.set(reason, (map.get(reason) ?? 0) + 1);
-    return map;
-  }, new Map<string, number>());
-
-  const totalTerminatedWithReason = Array.from(terminatedDealsByReason.values()).reduce(
-    (sum, value) => sum + value,
-    0
-  );
-
-  const terminatedReasonBreakdown = Array.from(terminatedDealsByReason.entries())
-    .map(([reason, value]) => ({
-      label: TERMINATED_REASON_LABELS[reason] ?? reason,
-      value,
-      percentage: totalTerminatedWithReason ? (value / totalTerminatedWithReason) * 100 : 0
+  const lostReferralRows = (role === 'admin' ? lostReferrals : [])
+    .map((referral) => ({
+      referralId: referral._id.toString(),
+      borrowerName: referral.borrower?.name?.trim() || 'Unnamed client',
+      reasonLabel: getLostReasonLabel(referral.lostReason) ?? 'Reason not recorded',
+      reasonInferred: referral.lostReasonSource === 'inferred',
+      lostAt: new Date(lossDate(referral)).toISOString(),
+      dateEstimated: referral.statusLastUpdated == null
     }))
-    .sort((a, b) => b.value - a.value);
+    .sort((a, b) => b.lostAt.localeCompare(a.lostAt) || a.borrowerName.localeCompare(b.borrowerName));
 
   const terminatedDeals = terminatedWithinNetwork.map((payment) => ({
     id: payment._id.toString(),
@@ -4433,7 +4435,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
   }));
 
   const terminatedDealsSummary = {
-    breakdown: terminatedReasonBreakdown,
+    breakdown: reasonBreakdown(terminatedDeals),
     totalLostReferralFeeCents: terminatedDeals.reduce((sum, deal) => sum + deal.lostReferralFeeCents, 0),
     totalDeals: terminatedDeals.length,
     estimatedDateDeals: terminatedDeals.filter((deal) => deal.terminationDateEstimated).length,
@@ -4626,6 +4628,7 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
         trend: preApprovalConversionTrend,
         entries: preApprovalEntries
       },
+      lostReferrals: { breakdown: reasonBreakdown(lostReferralRows), referrals: lostReferralRows },
       terminatedDeals: terminatedDealsSummary
     },
     mc: {

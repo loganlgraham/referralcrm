@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { Types } from 'mongoose';
 
+import { getLostReasonLabel } from '@/constants/referrals';
 import { connectMongo } from '@/lib/mongoose';
 import { Activity } from '@/models/activity';
 import { createActivitySchema } from '@/utils/validators';
@@ -13,6 +14,7 @@ import { createAdminNotifications } from '@/lib/server/notifications';
 import { buildReferralLink, getReferralAppBaseUrl } from '@/lib/referral-links';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
 import { renderNoteEmail } from '@/lib/email-templates/referral-ops';
+import { parseStatusActivityLabel } from '@/utils/status-activity';
 
 interface Params {
   params: { id: string };
@@ -45,6 +47,10 @@ type LeanAgentRef =
     };
 
 type LeanReferralAccess = {
+  status?: string;
+  lostReason?: string | null;
+  lostReasonSource?: string | null;
+  audit?: { field: string; timestamp: Date; newValue: unknown; previousValue: unknown }[];
   assignedAgent?: LeanAgentRef;
   buySideAgent?: LeanAgentRef;
   sellSideAgent?: LeanAgentRef;
@@ -105,14 +111,56 @@ const serializeActivity = (
   actorName: activity.actorId ? actorNameById.get(activity.actorId.toString()) ?? activity.actor : activity.actor,
 });
 
+// Both the referral and payment routes audit the status and reason at the
+// same instant, then log the activity after saving. Match by that transition
+// so reopening and losing a referral again doesn't rewrite earlier reasons.
+function timelineLosses(referral: LeanReferralAccess, activities: LeanActivity[]) {
+  const losses = new Map<LeanActivity, { label: string | null; inferred: boolean; current: boolean }>();
+  const audit = (referral.audit ?? []).filter((entry) => entry?.timestamp instanceof Date);
+  const transitions = audit
+    .filter((entry) => entry.field === 'status' && entry.previousValue !== entry.newValue)
+    .sort((a, b) => b.timestamp.getTime() - a.timestamp.getTime());
+  const reasons = new Map(
+    audit.filter((entry) => entry.field === 'lostReason').map((entry) => [entry.timestamp.getTime(), entry])
+  );
+
+  let latest = true;
+  for (const activity of activities) {
+    if (activity.channel !== 'status') continue;
+    const status = parseStatusActivityLabel(activity.content);
+    if (!status) continue;
+    if (status === 'Lost') {
+      const index = transitions.findIndex((entry) => entry.timestamp <= activity.createdAt);
+      const current = latest && referral.status === 'Lost' &&
+        (transitions.length === 0 || (index === 0 && transitions[index].newValue === 'Lost'));
+      let label = current ? getLostReasonLabel(referral.lostReason) : null;
+      if (!label && transitions[index]?.newValue === 'Lost') {
+        const lost = transitions[index];
+        const reopened = transitions[index - 1];
+        label = getLostReasonLabel(reasons.get(lost.timestamp.getTime())?.newValue);
+        if (!label && reopened?.previousValue === 'Lost') {
+          label = getLostReasonLabel(reasons.get(reopened.timestamp.getTime())?.previousValue);
+        }
+      }
+      losses.set(activity, { label, current, inferred: current && referral.lostReasonSource === 'inferred' });
+    }
+    latest = false;
+  }
+  return losses;
+}
+
 export async function GET(_: NextRequest, { params }: Params): Promise<NextResponse> {
   const session = await getCurrentSession();
   if (!session) {
     return new NextResponse('Unauthorized', { status: 401 });
   }
   await connectMongo();
+  const isAdmin = session.user.role === 'admin';
+  const lossFields = isAdmin
+    ? ' status lostReason lostReasonSource audit.field audit.timestamp audit.newValue audit.previousValue'
+    : '';
   const referral = await Referral.findById(params.id)
-    .select('assignedAgent buySideAgent sellSideAgent lender notes org deletedAt')
+    .select(`assignedAgent buySideAgent sellSideAgent lender notes org deletedAt${lossFields}`)
     .populate('assignedAgent', 'userId')
     .populate('buySideAgent', 'userId')
     .populate('sellSideAgent', 'userId')
@@ -136,10 +184,9 @@ export async function GET(_: NextRequest, { params }: Params): Promise<NextRespo
   }
   // The full timeline (notes, emails, calls) stays admin-only. Other roles who
   // can open the referral only receive status moves for their own activity card.
-  const activityFilter =
-    session.user.role === 'admin'
-      ? { referralId: params.id }
-      : { referralId: params.id, channel: 'status' as const };
+  const activityFilter = isAdmin
+    ? { referralId: params.id }
+    : { referralId: params.id, channel: 'status' as const };
   const activities = await Activity.find(activityFilter)
     .sort({ createdAt: -1 })
     .lean<LeanActivity[]>(); // array of LeanActivity
@@ -180,7 +227,11 @@ export async function GET(_: NextRequest, { params }: Params): Promise<NextRespo
     ])
   );
 
-  return NextResponse.json(visibleActivities.map((activity) => serializeActivity(activity, actorNameById)));
+  const losses = isAdmin ? timelineLosses(referral, visibleActivities) : null;
+  return NextResponse.json(visibleActivities.map((activity) => ({
+    ...serializeActivity(activity, actorNameById),
+    loss: losses?.get(activity),
+  })));
 }
 
 export async function POST(request: NextRequest, { params }: Params): Promise<NextResponse> {

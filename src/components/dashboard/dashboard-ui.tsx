@@ -13,6 +13,37 @@ export function DashCard({ className, children }: { className?: string; children
   return <div className={cn(dashCardClasses, className)}>{children}</div>;
 }
 
+export function DashboardViewButtons<T extends string>({
+  views,
+  activeId,
+  onChange
+}: {
+  views: readonly { id: T; label: string }[];
+  activeId: T;
+  onChange: (id: T) => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center gap-2">
+      {views.map((view) => (
+        <button
+          key={view.id}
+          type="button"
+          aria-pressed={view.id === activeId}
+          onClick={() => onChange(view.id)}
+          className={cn(
+            buttonClasses({ variant: 'secondary', size: 'sm' }),
+            view.id === activeId
+              ? 'bg-primary text-white shadow-none ring-0 hover:bg-primary hover:text-white'
+              : 'text-foreground-muted'
+          )}
+        >
+          {view.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 /** Small info icon that reveals methodology/details on hover or focus. */
 export function DashInfoTip({ label, content }: { label: string; content: string }) {
   return (

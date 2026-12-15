@@ -16,6 +16,7 @@ import {
   REFERRAL_STATUSES,
   REFERRAL_TIMELINE_OPTIONS,
   REFERRAL_TIMELINE_VALUES,
+  getLostReasonLabel,
   type ReferralStatus
 } from '@/constants/referrals';
 import { ReferralDeals } from '@/components/referrals/referral-deals';
@@ -646,8 +647,9 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
         return { ...f, status: nextStatusForHeader! };
       });
     }
+    void mutate(activityFeedKey);
     refreshClosingTasks();
-  }, [refreshClosingTasks]);
+  }, [activityFeedKey, mutate, refreshClosingTasks]);
 
   const handleDealDeleted = useCallback((id: string) => {
     if (!id) return;
@@ -741,7 +743,6 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
             referralStatusLastUpdated: patchResult.referralStatusLastUpdated,
           }
         );
-        void mutate(activityFeedKey);
         if (nextStatus !== 'closed') toast.success('Deal stage updated');
         return true;
       } catch (error) {
@@ -750,7 +751,7 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
         return false;
       }
     },
-    [activityFeedKey, handleDealUpdated, mutate]
+    [handleDealUpdated]
   );
 
   /** The toast owns the save so a failed PATCH keeps the entered values on screen. */
@@ -795,12 +796,11 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
               referralStatusLastUpdated: patchResult.referralStatusLastUpdated,
             }
           );
-          void mutate(activityFeedKey);
           toast.success('Deal updated');
         },
       });
     },
-    [activityFeedKey, handleDealUpdated, isAgentOrigin, mutate]
+    [handleDealUpdated, isAgentOrigin]
   );
 
   const normalizedDetailDraft = useMemo(() => normalizeDetailDraft(detailsDraft), [detailsDraft]);
@@ -1729,7 +1729,7 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
             />
           )}
           <ReferralNotes
-            key={referralId}
+            key={`notes-${referralId}`}
             referralId={referralId}
             initialNotes={notes}
             viewerRole={viewerRole}
@@ -1760,7 +1760,13 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
             defaultSide={referral.viewerAssignedSide === 'sell' ? 'sell' : 'buy'}
             borrowerName={referral.borrower.name}
           />
-          {viewerRole === 'admin' ? <ReferralTimeline referralId={referralId} /> : null}
+          {viewerRole === 'admin' ? (
+            <ReferralTimeline
+              referralId={referralId}
+              currentLostReason={referral.status === 'Lost' ? getLostReasonLabel(referral.lostReason) : null}
+              inferred={referral.lostReasonSource === 'inferred'}
+            />
+          ) : null}
         </ReferralHeader>
       )}
       {!isAgentLayout ? (
