@@ -30,27 +30,32 @@ export const buildReferralLink = (referralId: string): string => {
   return `${getReferralAppBaseUrl()}/referrals/${referralId}`;
 };
 
-export const buildContactActionToken = (referralId: string): string | null => {
+type ContactActionScope = { side: 'buy' | 'sell'; action: string };
+
+export const buildContactActionToken = (referralId: string, scope?: ContactActionScope): string | null => {
   if (!CONTACT_ACTION_SECRET) return null;
 
   const hmac = createHmac('sha256', CONTACT_ACTION_SECRET);
-  hmac.update(referralId);
+  // Older links signed only the referral ID. New emails identify the recipient's side.
+  hmac.update(scope ? `contact:${referralId}:${scope.side}:${scope.action}` : referralId);
   return hmac.digest('hex');
 };
 
-export const buildContactActionLink = (referralId: string, action: string): string => {
+export const buildContactActionLink = (referralId: string, action: string, side?: 'buy' | 'sell'): string => {
   const baseUrl = getReferralAppBaseUrl();
   const normalizedAction = encodeURIComponent(action);
-  const token = buildContactActionToken(referralId);
+  const token = buildContactActionToken(referralId, side ? { side, action } : undefined);
+  const sideQuery = token && side ? `&side=${side}` : '';
   const tokenQuery = token ? `&token=${encodeURIComponent(token)}` : '';
-  return `${baseUrl}/api/referrals/${referralId}/contact-action?action=${normalizedAction}${tokenQuery}`;
+  return `${baseUrl}/api/referrals/${referralId}/contact-action?action=${normalizedAction}${sideQuery}${tokenQuery}`;
 };
 
 export const verifyContactActionToken = (
   referralId: string,
-  token: string | null
+  token: string | null,
+  scope?: ContactActionScope
 ): boolean => {
-  const expected = buildContactActionToken(referralId);
+  const expected = buildContactActionToken(referralId, scope);
   if (!expected || !token) return false;
 
   try {

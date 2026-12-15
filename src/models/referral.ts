@@ -169,6 +169,9 @@ const referralSchema = new Schema(
       enum: REFERRAL_STATUS_VALUES,
       default: 'New Lead',
     },
+    // The aggregate loss reason and SLA timestamps can belong to the sale.
+    buyLostReason: { type: String, enum: LOST_REASON_VALUES },
+    buyContactAttempted: { type: Boolean, default: false },
     sellStatus: {
       type: String,
       enum: REFERRAL_STATUS_VALUES,
@@ -402,6 +405,8 @@ export interface ReferralDocument {
   sellSideAgent?: Types.ObjectId | null;
   status: ReferralStatus;
   buyStatus?: ReferralStatus;
+  buyLostReason?: LostReason | null;
+  buyContactAttempted?: boolean;
   sellStatus?: ReferralStatus;
   statusLastUpdated?: Date;
   lostReason?: LostReason | null;

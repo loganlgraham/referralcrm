@@ -2,6 +2,7 @@ import { sendOnPair } from '@/lib/server/mock-fub-send';
 import { sendTransactionalEmail } from '@/lib/email';
 import { getCurrentSession } from '@/lib/auth';
 import { connectMongo } from '@/lib/mongoose';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { Referral } from '@/models/referral';
 import { Payment } from '@/models/payment';
 import { Agent } from '@/models/agent';
@@ -12,6 +13,7 @@ import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler
 let postHandler: typeof import('@/app/api/referrals/[id]/status/route').POST;
 
 jest.mock('@/lib/server/mock-fub-send', () => ({ sendOnPair: jest.fn() }));
+jest.mock('@/lib/server/fub-stage-sync', () => ({ queueFubBuyerStage: jest.fn() }));
 
 jest.mock('next/server', () => {
   class MockNextResponse {
@@ -216,6 +218,88 @@ describe('Referral status route table-driven deal status sync', () => {
     mockDealsBeforeTermination([]);
   });
 
+  it('queues only changed buyer progress even when the sale keeps the referral Closed', async () => {
+    const doc = makeReferralDoc();
+    Object.assign(doc, {
+      clientType: 'Both', status: 'Closed', sellStatus: 'Closed', buyStatus: 'Paired', buySideAgent: 'agent-db-1',
+    });
+    mockedReferralFindById.mockReturnValue(doc);
+    mockPaymentFindOneChain(null);
+    const update = () => postHandler(makeRequest({ status: 'Active Lead', side: 'buy' }), { params: { id: 'ref-1' } });
+    expect((await update()).status).toBe(200);
+    expect(doc).toMatchObject({ status: 'Closed', buyStatus: 'Active Lead' });
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
+    expect(jest.mocked(queueFubBuyerStage).mock.invocationCallOrder[0]).toBeGreaterThan(doc.save.mock.invocationCallOrder[0]);
+    expect((await update()).status).toBe(200);
+    expect(queueFubBuyerStage).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets a dual-assigned agent update both sides while keeping the buyer loss reason independent', async () => {
+    const doc = makeReferralDoc();
+    Object.assign(doc, {
+      clientType: 'Both', sellStatus: 'Active Lead', buyStatus: 'Active Lead',
+      buySideAgent: { _id: 'agent-db-1' }, sellSideAgent: { _id: 'agent-db-1' },
+    });
+    mockedReferralFindById.mockReturnValue(doc);
+    mockPaymentFindOneChain(null);
+    const lose = (side: string, lostReason: string) =>
+      postHandler(makeRequest({ status: 'Lost', side, lostReason }), { params: { id: 'ref-1' } });
+    expect((await lose('buy', 'never_connected')).status).toBe(200);
+    expect(doc).toMatchObject({ status: 'Active Lead', buyStatus: 'Lost', buyLostReason: 'never_connected' });
+    expect(queueFubBuyerStage).toHaveBeenCalledTimes(1);
+    expect((await lose('sell', 'duplicate_or_invalid')).status).toBe(200);
+    expect(doc).toMatchObject({ status: 'Lost', lostReason: 'duplicate_or_invalid', buyLostReason: 'never_connected' });
+    expect(queueFubBuyerStage).toHaveBeenCalledTimes(1);
+    expect((await lose('buy', 'duplicate_or_invalid')).status).toBe(200);
+    expect(doc.buyLostReason).toBe('duplicate_or_invalid');
+    expect(queueFubBuyerStage).toHaveBeenCalledTimes(2);
+  });
+
+  it('blocks the seller’s agent from changing a buyer status', async () => {
+    const doc = makeReferralDoc();
+    Object.assign(doc, {
+      clientType: 'Both', buySideAgent: 'other-agent', sellSideAgent: 'agent-db-1', assignedAgent: 'agent-db-1',
+    });
+    mockedReferralFindById.mockReturnValue(doc);
+    mockPaymentFindOneChain(null);
+    const response = await postHandler(makeRequest({ side: 'buy', status: 'Active Lead' }), { params: { id: 'ref-1' } });
+    expect(response.status).toBe(403);
+    expect(doc.save).not.toHaveBeenCalled();
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
+  });
+
+  it('clears buyer contact attempts only when entering Paired', async () => {
+    const doc = makeReferralDoc();
+    Object.assign(doc, { clientType: 'Buyer', buyStatus: 'Active Lead', buyContactAttempted: true });
+    mockedReferralFindById.mockReturnValue(doc);
+    mockPaymentFindOneChain(null);
+    const pair = () => postHandler(makeRequest({ status: 'Paired', side: 'buy' }), { params: { id: 'ref-1' } });
+    expect((await pair()).status).toBe(200);
+    expect(doc.buyContactAttempted).toBe(false);
+    doc.buyContactAttempted = true;
+    expect((await pair()).status).toBe(200);
+    expect(doc.buyContactAttempted).toBe(true);
+    expect(queueFubBuyerStage).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a sale contract submitted as a purchase before changing either side', async () => {
+    const doc = makeReferralDoc();
+    doc.clientType = 'Both';
+    mockedReferralFindById.mockReturnValue(doc);
+    mockPaymentFindOneChain(null);
+    const response = await postHandler(makeRequest({
+      status: 'Under Contract', side: 'buy',
+      contractDetails: {
+        propertyAddress: '123 Main St', propertyCity: 'Denver', propertyState: 'CO', propertyPostalCode: '80202',
+        contractPrice: 450000, agentCommissionPercentage: 3, referralFeePercentage: 25, dealSide: 'sell',
+      },
+    }), { params: { id: 'ref-1' } });
+    expect(response.status).toBe(422);
+    expect(doc.save).not.toHaveBeenCalled();
+    expect(mockedPaymentCreate).not.toHaveBeenCalled();
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
+  });
+
   it('persists referral status and updates latest deal to closed for agent table source', async () => {
     const referralDoc = makeReferralDoc();
     mockedReferralFindById.mockReturnValue(referralDoc);
@@ -230,6 +314,7 @@ describe('Referral status route table-driven deal status sync', () => {
     expect(response.status).toBe(200);
     expect(response.body.status).toBe('Closed');
     expect(referralDoc.buyStatus).toBe('Closed');
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
     expect(referralDoc.status).toBe('Closed');
     expect(referralDoc.save).toHaveBeenCalled();
     expect(mockedPaymentUpdateMany).not.toHaveBeenCalled();
@@ -545,6 +630,8 @@ describe('Referral status route table-driven deal status sync', () => {
     expect(referralDoc.buyStatus).toBe('Lost');
     expect(referralDoc.sellStatus).toBe('Active Lead');
     expect(referralDoc.status).toBe('Active Lead');
+    expect(referralDoc.buyLostReason).toBeNull();
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
   });
 
   it('notifies admins when an agent persists a referral status change', async () => {
@@ -588,6 +675,7 @@ describe('Referral status route table-driven deal status sync', () => {
     referralDoc.status = 'Lost';
     referralDoc.buyStatus = 'Lost';
     referralDoc.lostReason = 'never_connected';
+    referralDoc.buyLostReason = 'never_connected';
     referralDoc.lostReasonSource = 'reported';
     mockedReferralFindById.mockReturnValue(referralDoc);
     mockPaymentFindOneChain(null);
@@ -598,6 +686,7 @@ describe('Referral status route table-driven deal status sync', () => {
 
     expect(response.status).toBe(200);
     expect(referralDoc.lostReason).toBeNull();
+    expect(referralDoc.buyLostReason).toBeNull();
     expect(referralDoc.lostReasonSource).toBeNull();
   });
 
@@ -798,6 +887,7 @@ describe('Referral status route table-driven deal status sync', () => {
     expect(response.status).toBe(200);
     expect(referralDoc.sellStatus).toBe('Lost');
     expect(referralDoc.buyStatus).toBeUndefined();
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
     expect(referralDoc.status).toBe('Lost');
     expect(response.body.status).toBe('Lost');
     expect(response.body.side).toBe('sell');

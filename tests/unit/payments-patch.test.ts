@@ -3,6 +3,7 @@ import { getCurrentSession } from '@/lib/auth';
 import { connectMongo } from '@/lib/mongoose';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { Agent } from '@/models/agent';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
 import { createAdminNotifications } from '@/lib/server/notifications';
@@ -29,6 +30,8 @@ jest.mock('next/server', () => {
     NextResponse: MockNextResponse,
   };
 });
+
+jest.mock('@/lib/server/fub-stage-sync', () => ({ queueFubBuyerStage: jest.fn() }));
 
 jest.mock('mongoose', () => ({
   Types: {
@@ -280,6 +283,63 @@ describe('Payments PATCH outside-agent normalization', () => {
       { new: true }
     );
     expect(mockedPaymentUpdateMany).not.toHaveBeenCalled();
+    expect(referralDoc).toMatchObject({ buyStatus: 'Lost', buyLostReason: null });
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
+  });
+
+  it.each([
+    ['seller', 'buy', undefined],
+    ['seller', 'sell', 'buy'],
+    ['buyer', 'sell', 'buy'],
+  ])('blocks the %s agent from editing a %s deal with requested side %s', async (id, original, side) => {
+    mockedGetCurrentSession.mockResolvedValueOnce({ user: { id, role: 'agent' } } as any);
+    Object.assign(referralDoc, {
+      clientType: 'Both', buySideAgent: { userId: 'buyer' }, sellSideAgent: { userId: 'seller' },
+    });
+    mockedPaymentFindById.mockResolvedValueOnce({ referralId: 'ref-1', status: 'under_contract', side: original });
+    const response = await patchHandler(makeRequest({ id: 'pay-1', status: 'closed', side }));
+    expect(response.status).toBe(403);
+    expect(mockedPaymentFindByIdAndUpdate).not.toHaveBeenCalled();
+    expect(referralDoc.save).not.toHaveBeenCalled();
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
+  });
+
+  it.each(['buy', 'sell'])('allows a dual-assigned agent to close the %s deal', async side => {
+    mockedGetCurrentSession.mockResolvedValueOnce({ user: { id: 'shared', role: 'agent' } } as any);
+    Object.assign(referralDoc, {
+      clientType: 'Both', buySideAgent: { userId: 'shared' }, sellSideAgent: { userId: 'shared' },
+      buyStatus: 'Under Contract', sellStatus: 'Under Contract',
+    });
+    mockedPaymentFindById.mockResolvedValueOnce({
+      referralId: 'ref-1', status: 'under_contract', side, usedAssignedAgent: true,
+    });
+    mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({
+      _id: 'pay-1', status: 'closed', side, usedAssignedAgent: true,
+    });
+    const response = await patchHandler(makeRequest({ id: 'pay-1', status: 'closed', side }));
+    expect(response.status).toBe(200);
+    expect(referralDoc[side + 'Status']).toBe('Closed');
+    expect(queueFubBuyerStage).toHaveBeenCalledTimes(side === 'buy' ? 1 : 0);
+  });
+
+  it('skips sale closings and keeps the buyer loss reason', async () => {
+    Object.assign(referralDoc, {
+      clientType: 'Both', buyStatus: 'Lost', buyLostReason: 'never_connected', sellStatus: 'Under Contract',
+    });
+    mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({
+      _id: 'pay-1', status: 'closed', side: 'sell', usedAssignedAgent: true,
+    });
+    const response = await patchHandler(makeRequest({ id: 'pay-1', status: 'closed', side: 'sell' }));
+    expect(response.status).toBe(200);
+    expect(referralDoc).toMatchObject({ buyStatus: 'Lost', buyLostReason: 'never_connected', sellStatus: 'Closed' });
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
+  });
+
+  it('skips purchase deal edits that leave the buyer under contract', async () => {
+    Object.assign(referralDoc, { clientType: 'Buyer', buyStatus: 'Under Contract' });
+    const response = await patchHandler(makeRequest({ id: 'pay-1', status: 'past_inspection' }));
+    expect(response.status).toBe(200);
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
   });
 
   it('does not notify admins for admin-driven deal status changes', async () => {
@@ -544,6 +604,7 @@ describe('Payments PATCH outside-agent normalization', () => {
     expect(response.status).toBe(200);
     expect(referralDoc.buyStatus).toBe('Active Lead');
     expect(referralDoc.status).toBe('Active Lead');
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
     expect(mockedPaymentFindByIdAndUpdate).toHaveBeenCalledWith(
       'pay-1',
       expect.not.objectContaining({
@@ -578,6 +639,7 @@ describe('Payments PATCH outside-agent normalization', () => {
     expect(response.status).toBe(200);
     expect(referralDoc.buyStatus).toBe('In Communication');
     expect(referralDoc.status).toBe('In Communication');
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
   });
 
   it('marks the referral Lost and stores the lost reason when shopping is no', async () => {
@@ -609,6 +671,8 @@ describe('Payments PATCH outside-agent normalization', () => {
     expect(referralDoc.buyStatus).toBe('Lost');
     expect(referralDoc.status).toBe('Lost');
     expect(referralDoc.lostReason).toBe('no_longer_buying');
+    expect(referralDoc.buyLostReason).toBe('no_longer_buying');
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
     expect(referralDoc.estPurchasePriceCents).toBe(0);
     expect(referralDoc.referralFeeDueCents).toBe(0);
     expect(referralDoc.autoUpdateRemindersEnabled).toBe(false);

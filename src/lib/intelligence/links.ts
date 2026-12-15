@@ -8,7 +8,12 @@ export type LinkAudit = {
   nextPersonId: number | null;
 };
 
+export type BuyerStageSync =
+  | { state: 'pending' | 'retry' | 'shared' }
+  | { state: 'confirmed'; stage: string; at: string };
+
 export type CustomerLink = {
+  stageSync?: BuyerStageSync;
   id: string;
   organization: IntelligenceOrg;
   fubAccountId: string;

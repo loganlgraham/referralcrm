@@ -14,7 +14,9 @@ import { Referral } from '@/models/referral';
 import { User } from '@/models/user';
 import { summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
 import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 
+jest.mock('@/lib/server/fub-stage-sync', () => ({ queueFubBuyerStage: jest.fn() }));
 jest.mock('@/lib/server/fub-automation-start', () => ({ ensureFubAuditPlaybook: jest.fn() }));
 
 jest.mock('@/lib/server/fub-referral-notes', () => ({
@@ -410,12 +412,18 @@ describe('mock FUB approval preview service', () => {
     expect(runMockFubApproval).not.toHaveBeenCalled();
   });
 
-  it('does not repeat a completed manual send when Paired is saved later', async () => {
+  it.each([false, true])('syncs a prior link without repeating intake on pairing (preserved owner %s)', async preserved => {
     (liveFubEnabled as jest.Mock).mockReturnValue(true);
     (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', userId: actor.actorId, access: { ok: true } });
-    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain({ status: 'success', personId: 42, approvalKey: 'already-sent' }));
+    customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain({
+      status: 'success', personId: 42, approvalKey: 'already-sent',
+      steps: [{ name: 'assign_agent', status: 'succeeded', result: { assignmentPreserved: preserved } }],
+    }));
     await expect(sendOnPair(actor.referralId, session, agentId))
       .resolves.toMatchObject({ sent: true, message: expect.stringContaining('already sent') });
+    if (preserved) expect(queueFubBuyerStage).not.toHaveBeenCalled();
+    else expect(queueFubBuyerStage).toHaveBeenCalledWith(actor.referralId, 42);
     expect(runMockFubApproval).not.toHaveBeenCalled();
   });
 
@@ -434,6 +442,7 @@ describe('mock FUB approval preview service', () => {
     (createLiveFubClient as jest.Mock).mockReturnValue({ ...liveClient, updateContact });
     (FubSendAttempt.updateOne as jest.Mock).mockResolvedValue({ matchedCount: 1, modifiedCount: 1 });
     await expect(sendOnPair(actor.referralId, session, '')).resolves.toMatchObject({ sent: true });
+    expect(queueFubBuyerStage).toHaveBeenCalledWith(actor.referralId, 42);
     expect(updateContact).toHaveBeenCalledWith(expect.objectContaining({
       route: 'AGIT', personId: 42, expectedOwnerId: 3, customFields: expect.objectContaining({ customMCLast: 'Leo' }),
     }));
@@ -509,6 +518,7 @@ describe('mock FUB approval preview service', () => {
     }));
     (runMockFubApproval as jest.Mock).mockResolvedValue({ status: 'success', steps: [], personId: 42 });
     await expect(sendOnPair(referralId, session, agentId)).resolves.toMatchObject({ sent: true });
+    expect(queueFubBuyerStage).toHaveBeenCalledWith(referralId, 42);
     const [handoff, dependencies] = (runMockFubApproval as jest.Mock).mock.calls[0];
     expect(handoff.tags).toEqual(designation === 'AHA' ? ['AFCLead'] :
       designation === 'AGIT' ? ['OOS Referral', 'AFCLead', 'AGIT'] : ['OOS Referral', 'AFCLead']);
@@ -707,6 +717,7 @@ describe('mock FUB approval preview service', () => {
       return { status: 'success', personId: 42, steps: [{ name: 'assign_agent', result: { assignmentPreserved: true } }] };
     });
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: true, message: expect.stringContaining('current agent was kept') });
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
     expect(readIntakeForHandoff).not.toHaveBeenCalled();
     expect(liveClient.populateFields).toHaveBeenCalledWith({
       personId: 42, fields: {}, operationKey: 'fields',

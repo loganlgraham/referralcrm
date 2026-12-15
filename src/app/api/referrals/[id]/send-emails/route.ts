@@ -297,12 +297,6 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
   const borrowerPhone = borrowerContact.phone;
   const referralLinkBase = getReferralAppBaseUrl();
   const referralLink = referralLinkBase ? buildReferralLink(referral._id.toString()) : '';
-  const contactMadeLink = referralLinkBase
-    ? buildContactActionLink(referral._id.toString(), 'contact-made')
-    : '';
-  const contactAttemptedLink = referralLinkBase
-    ? buildContactActionLink(referral._id.toString(), 'contact-attempted')
-    : '';
 
   const result: SendResult = { sent: [], skipped: [], errors: [] };
 
@@ -381,8 +375,8 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
             },
         isSellerOnly,
         borrowerFirstName,
-        contactMadeLink,
-        contactAttemptedLink,
+        contactMadeLink: buildContactActionLink(referral._id.toString(), 'contact-made', side),
+        contactAttemptedLink: buildContactActionLink(referral._id.toString(), 'contact-attempted', side),
         referralLink: referralLink || undefined,
       });
 

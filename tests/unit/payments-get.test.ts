@@ -27,6 +27,8 @@ jest.mock('next/server', () => {
   };
 });
 
+jest.mock('@/lib/server/fub-stage-sync', () => ({ queueFubBuyerStage: jest.fn() }));
+
 jest.mock('mongoose', () => ({
   Types: {
     ObjectId: class MockObjectId {

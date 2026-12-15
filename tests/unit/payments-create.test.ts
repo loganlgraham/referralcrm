@@ -4,6 +4,7 @@ import { logReferralActivity } from '@/lib/server/activities';
 import { resolveAuditActorId } from '@/lib/server/audit';
 import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { Agent } from '@/models/agent';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
 
@@ -29,6 +30,8 @@ jest.mock('next/server', () => {
     NextResponse: MockNextResponse,
   };
 });
+
+jest.mock('@/lib/server/fub-stage-sync', () => ({ queueFubBuyerStage: jest.fn() }));
 
 jest.mock('mongoose', () => ({
   Types: {
@@ -190,6 +193,8 @@ describe('Payments POST outside-agent handling', () => {
     );
     expect(mockedPaymentUpdateMany).not.toHaveBeenCalled();
     expect(referralDoc.status).toBe('Lost');
+    expect(referralDoc).toMatchObject({ buyStatus: 'Lost', buyLostReason: null });
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref123');
     expect(referralDoc.save).toHaveBeenCalled();
     expect(mockedLogReferralActivity).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -197,6 +202,48 @@ describe('Payments POST outside-agent handling', () => {
         channel: 'status',
       })
     );
+  });
+
+  it.each([
+    ['Buyer', 'sell'],
+    ['Seller', 'buy'],
+  ])('rejects a %s referral’s wrong-side %s contract before creating a payment', async (clientType, side) => {
+    const doc = makeReferralDoc({ clientType, dealSide: side });
+    mockedReferralFindById.mockResolvedValue(doc);
+    const response = await postHandler(makeRequest({
+      referralId: '507f1f77bcf86cd799439011', status: 'under_contract', side, expectedAmountCents: 190000,
+    }));
+    expect(response.status).toBe(422);
+    expect(mockedPaymentCreate).not.toHaveBeenCalled();
+    expect(doc.save).not.toHaveBeenCalled();
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
+  });
+
+  it('allows the agent assigned to both sides to add a sale without changing the buyer stage', async () => {
+    mockedGetCurrentSession.mockResolvedValueOnce({ user: { id: 'agent-user-1', role: 'agent' } } as any);
+    mockedReferralFindById.mockResolvedValue(makeReferralDoc({
+      clientType: 'Both', buySideAgent: 'agent-db-1', sellSideAgent: 'agent-db-1',
+    }));
+    const response = await postHandler(makeRequest({
+      referralId: '507f1f77bcf86cd799439011', status: 'under_contract', side: 'sell', expectedAmountCents: 190000,
+    }));
+    expect(response.status).toBe(201);
+    expect(mockedPaymentCreate).toHaveBeenCalledWith(expect.objectContaining({ side: 'sell' }));
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
+  });
+
+  it('queues a purchase contract when a completed sale masks the purchase status', async () => {
+    const referralDoc = makeReferralDoc({
+      clientType: 'Both', status: 'Closed', sellStatus: 'Closed', buyStatus: 'Active Lead', dealSide: 'sell',
+    });
+    mockedReferralFindById.mockResolvedValue(referralDoc);
+    const response = await postHandler(makeRequest({
+      referralId: '507f1f77bcf86cd799439011', status: 'under_contract', side: 'buy',
+      expectedAmountCents: 190000, usedAssignedAgent: true,
+    }));
+    expect(response.status).toBe(201);
+    expect(referralDoc).toMatchObject({ status: 'Closed', buyStatus: 'Under Contract', buyLostReason: null });
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref123');
   });
 
   it('keeps normal fee behavior when assigned agent is used', async () => {
@@ -362,6 +409,7 @@ describe('Payments POST outside-agent handling', () => {
         agentId: 'agent-db-1',
       })
     );
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
   });
 
   it('blocks agent from creating a deal on the opposite side', async () => {
@@ -369,6 +417,7 @@ describe('Payments POST outside-agent handling', () => {
       user: { id: 'agent-user-1', role: 'agent', name: 'Agent User' },
     } as any);
     const referralDoc = makeReferralDoc({
+      clientType: 'Both',
       assignedAgent: 'buy-agent-id',
       buySideAgent: 'agent-db-1',
       sellSideAgent: 'sell-agent-id',

@@ -28,6 +28,12 @@ const customerAuditSchema = new Schema(
 
 const intelligenceLinkSchema = new Schema(
   {
+    stageSyncVersion: String,
+    stageSyncDueAt: Date,
+    stageSyncLeaseUntil: Date,
+    stageSyncAttempts: Number,
+    stageSyncSharedContact: Boolean,
+    stageSyncConfirmed: { stage: String, at: Date },
     organization: { type: String, enum: ['AHA', 'AFC'], required: true },
     fubAccountId: { type: String, required: true },
     referralId: { type: Schema.Types.ObjectId, ref: 'Referral', required: true },
@@ -38,6 +44,8 @@ const intelligenceLinkSchema = new Schema(
   { timestamps: true },
 );
 
+intelligenceLinkSchema.index({ stageSyncDueAt: 1 }, { sparse: true });
+intelligenceLinkSchema.index({ organization: 1, fubAccountId: 1, participantKey: 1, fubPersonId: 1 });
 intelligenceLinkSchema.index(
   { organization: 1, fubAccountId: 1, referralId: 1, participantKey: 1 },
   { unique: true },

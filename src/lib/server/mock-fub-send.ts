@@ -7,6 +7,7 @@ import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import { applyContactUpdate, consultantNote, handoffStage, OOS_TO_AHA_REVIEW, planContactUpdate, type SendReceipt } from '@/lib/server/fub-contact-update';
 import { EMPTY_NOTES, buildReferralNotesSummary, summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
 import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { extractFubMcTag } from '@/lib/fub/mc-tag';
 
 import { Types } from 'mongoose';
@@ -56,6 +57,7 @@ import { User } from '@/models/user';
 export type MockFubMappingState = 'ready' | 'missing' | 'ambiguous';
 
 export type MockFubApprovalPreview = {
+  preserveStage?: boolean;
   intakeInProgress?: boolean;
   needsDesignation?: boolean;
   designation?: FubReferralRoute;
@@ -439,6 +441,7 @@ export async function readMockFubApprovalPreview(input: {
     const { preview } = await planContactUpdate(attempt, context.referralId, referral, customerLink?.fubPersonId, id => resolveDestination(false, id));
     return { ok: true, preview: {
       ...preview,
+      preserveStage: attempt.steps?.some(step => step.name === 'assign_agent' && step.result?.assignmentPreserved === true),
       customerName: String(referral.borrower?.name ?? 'Customer'),
       selectedAgentName: attempt.selectedAgentName,
       selectionSource: attempt.selectionSource,
@@ -841,6 +844,12 @@ async function sendInitialHandoff(
     }
   }
 
+  // Reengagement intentionally leaves the existing agent's contact alone.
+  if (live && result.status === 'success' && result.personId &&
+      !result.steps.some(step => step.name === 'assign_agent' && step.result?.assignmentPreserved === true)) {
+    await queueFubBuyerStage(loaded.referralId, result.personId);
+  }
+
   return { ok: true, result };
 }
 
@@ -881,7 +890,11 @@ export async function sendOnPair(referralId: string, session: Session, expectedA
     if (preview.preview.attemptStatus === 'ambiguous' || preview.preview.attemptStatus === 'running') {
       return { sent: false, message: 'Paired saved. Check the existing FUB send before continuing.' };
     }
+    // An earlier push can finish before the buyer is paired. Reconcile its existing
+    // link without repeating the intake or changing a note-only reengagement.
+    const linkedBuyer = live && !preview.preview.preserveStage ? preview.preview.existingPersonId : null;
     if (preview.preview.attemptStatus === 'success' && !preview.preview.updates?.length) {
+      if (linkedBuyer) await queueFubBuyerStage(referralId, linkedBuyer);
       return { sent: true, message: 'Paired saved. This referral was already sent to Follow Up Boss.' };
     }
     if (preview.preview.mappingState !== 'ready') {
@@ -890,7 +903,10 @@ export async function sendOnPair(referralId: string, session: Session, expectedA
     const send = await approveMockFubSend({ ...input, expectedAgentId, approvalKey: preview.preview.approvalKey });
     if (!send.ok) return { sent: false, message: 'Paired saved. ' + send.message };
     const { status, steps } = send.result;
-    if (status === 'success' && preview.preview.updates?.length) return { sent: true, message: 'Paired and updated the customer in Follow Up Boss.' };
+    if (status === 'success' && preview.preview.updates?.length) {
+      if (linkedBuyer) await queueFubBuyerStage(referralId, linkedBuyer);
+      return { sent: true, message: 'Paired and updated the customer in Follow Up Boss.' };
+    }
     if (status === 'success' && steps.some(step => step.name === 'add_note' && step.result?.reason === 'awaiting_mc')) {
       return { sent: true, message: 'Paired. The current FUB agent was kept. Add the mortgage consultant details to send the reengagement note.' };
     }

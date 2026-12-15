@@ -18,6 +18,53 @@ describe('intelligence panel', () => {
     global.fetch = originalFetch;
   });
 
+  it('shows the latest verified stage while the activity snapshot is catching up', async () => {
+    const stageSync = { state: 'confirmed', stage: 'Showing Homes', at: new Date().toISOString() };
+    global.fetch = jest.fn(async () => jsonResponse({
+      ...unlinked,
+      link: { personId: 38620, participantKey: 'borrower', stageSync },
+      activity: { status: 'no_activity', personStage: 'Lead', coverageDetail: null },
+    })) as typeof fetch;
+    render(<IntelligencePanel referralId="ref-1" />);
+    expect(await screen.findByText('Showing Homes')).toBeVisible();
+    expect(screen.getByText(/FUB confirmed this stage/)).toBeVisible();
+    expect(screen.queryByText('Lead')).toBeNull();
+  });
+
+  it('lets an admin reconcile a linked buyer and refreshes the stage without changing the link', async () => {
+    const calls: unknown[] = [];
+    global.fetch = jest.fn(async (_url, init?: RequestInit) => {
+      if (init?.method === 'POST') {
+        calls.push(JSON.parse(String(init.body)));
+        return jsonResponse({ queued: true }, 202);
+      }
+      return jsonResponse({
+        ...unlinked,
+        link: { personId: 38620, participantKey: 'borrower', stageTarget: calls.length ? undefined : 'Showing Homes' },
+        activity: { status: 'no_activity', personStage: calls.length ? 'Showing Homes' : 'Lead' },
+      });
+    }) as typeof fetch;
+    render(<IntelligencePanel referralId="ref-1" />);
+    fireEvent.click(await screen.findByRole('button', { name: 'Sync buyer to Showing Homes' }));
+    expect(await screen.findByText('Showing Homes')).toBeVisible();
+    expect(calls).toEqual([{ expectedPersonId: 38620, expectedStage: 'Showing Homes' }]);
+    expect(screen.queryByRole('button', { name: /Sync buyer/ })).toBeNull();
+  });
+
+  it.each([
+    ['retry', /retry automatically/],
+    ['shared', /Another buyer referral/],
+  ] as const)('explains a %s stage update and keeps the stored stage visible', async (state, message) => {
+    global.fetch = jest.fn(async () => jsonResponse({
+      ...unlinked,
+      link: { personId: 38620, participantKey: 'borrower', stageSync: { state } },
+      activity: { status: 'no_activity', personStage: 'Under Contract', coverageDetail: null },
+    })) as typeof fetch;
+    render(<IntelligencePanel referralId="ref-1" />);
+    expect(await screen.findByText(message)).toBeVisible();
+    expect(screen.getByText('Under Contract')).toBeVisible();
+  });
+
   it('keeps the entered id when the save fails', async () => {
     global.fetch = jest.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       if (init?.method === 'PUT') return jsonResponse({ officialScoring: false, access: 'allowed', saved: false, link: null, activity: { status: 'not_requested' } }, 400);

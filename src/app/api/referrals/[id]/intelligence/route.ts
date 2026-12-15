@@ -1,4 +1,6 @@
 import { allowedMutation, loadAuthorized } from '@/lib/server/referral-fub-context';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
+import { confirmsBuyerStage } from '@/lib/fub/buyer-stage';
 import { liveFubEnabled, getFubAgentChoices } from '@/lib/server/live-fub-handoff';
 import { NextRequest, NextResponse } from 'next/server';
 import { dropIntelligenceCacheForParticipant, fetchCustomerIntelligence } from '@/lib/intelligence/remote';
@@ -71,16 +73,38 @@ export async function GET(request: NextRequest, context: RouteContext): Promise<
     logRead({ referralId: loaded.referralId, personId: link.fubPersonId, outcome: remote.state, reason: 'not_found' });
   }
   const customer = remote.state === 'ready' || remote.state === 'incomplete' || remote.state === 'no_records' ? remote : null;
+  const currentStage = link.stageSync?.state === 'confirmed' ? link.stageSync.stage : customer?.personStage;
+  const stageTarget = loaded.isAdmin && loaded.buyerStage && liveFubEnabled() && currentStage &&
+    !confirmsBuyerStage(loaded.buyerStage, currentStage, false) ? loaded.buyerStage : undefined;
   const differ = customer
     ? agentsDiffer(loaded.referrioAgent, customer.fubAssignedUser?.name ?? null, agentLink?.fubUserId ?? null, customer.fubAssignedUser?.id ?? null)
     : false;
   return json(panelFromRead({
     participantKey: 'borrower',
     personId: link.fubPersonId,
+    stageSync: link.stageSync,
+    stageTarget,
     referrioAgent: loaded.referrioAgent,
     remote,
     agentsDiffer: differ,
   }));
+}
+
+/** An explicit, single-contact catch-up. The browser cannot choose a different stage or customer. */
+export async function POST(request: NextRequest, context: RouteContext): Promise<NextResponse> {
+  if (!allowedMutation(request)) return json(deniedPanel(), { status: 403 });
+  const viewer = await loadAuthorized(context.params.id);
+  if (!viewer.ok || !viewer.isAdmin) return json(deniedPanel(), { status: viewer.ok ? 403 : viewer.status });
+  if (!liveFubEnabled() || !viewer.configured || viewer.organization !== 'AHA') {
+    return json({ error: 'Stage sync is unavailable.' }, { status: 503 });
+  }
+  const body = await request.json().catch(() => null);
+  if (!viewer.buyerStage || body?.expectedStage !== viewer.buyerStage ||
+      !Number.isSafeInteger(body?.expectedPersonId) || body.expectedPersonId <= 0 ||
+      !await queueFubBuyerStage(viewer.referralId, body.expectedPersonId)) {
+    return json({ error: 'Could not queue the update. Refresh and check the linked buyer.' }, { status: 409 });
+  }
+  return json({ queued: true }, { status: 202 });
 }
 
 export async function PUT(request: NextRequest, context: RouteContext): Promise<NextResponse> {

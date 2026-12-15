@@ -7,6 +7,7 @@ import { getCurrentSession } from '@/lib/auth';
 import { canManageReferral } from '@/lib/rbac';
 import { resolveAuditActorId } from '@/lib/server/audit';
 import { logReferralActivity } from '@/lib/server/activities';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { Types } from 'mongoose';
 
 import { LenderMC } from '@/models/lender';
@@ -90,6 +91,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
 
   const isNewAssignment = !previousLender || previousLender !== parsed.data.lenderId;
   const previousStatusRaw = referral.status;
+  const previousBuyStatus = referral.buyStatus;
   const previousStatus = previousStatusRaw === 'Showing Homes' ? 'Active Lead' : previousStatusRaw;
   let advancedToPaired = false;
   const now = new Date();
@@ -146,7 +148,13 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
     advancedToPaired = true;
   }
 
+  const buyerPaired = advancedToPaired && referral.buyStatus !== previousBuyStatus;
+  if (buyerPaired) {
+    referral.buyLostReason = null;
+    referral.buyContactAttempted = false;
+  }
   await referral.save();
+  if (buyerPaired) await queueFubBuyerStage(String(referral._id));
 
   if (isNewAssignment && referral.org === 'AHA') {
     await refreshAgentSuggestion(referral._id.toString()).catch((error) => {

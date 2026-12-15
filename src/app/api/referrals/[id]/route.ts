@@ -14,6 +14,8 @@ import { maybeNotifyAdminsOnUpdateRequestResponse } from '@/lib/server/update-re
 import { generateAndReconcileAdminTasks } from '@/lib/server/admin-task-reconciler';
 import { normalizePhoneNumber } from '@/utils/phone-utils';
 import { refreshAgentSuggestion } from '@/lib/server/agent-auto-suggest';
+import { fubBuyerStage } from '@/lib/fub/buyer-stage';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 
 interface RouteContext {
   params: { id: string };
@@ -103,6 +105,17 @@ export async function PATCH(request: NextRequest, context: RouteContext): Promis
     return new NextResponse('Forbidden', { status: 403 });
   }
   const updatePayload = parsed.data as Record<string, unknown>;
+  const clientType = parsed.data.clientType ?? existing.clientType;
+  // The edit form can post a single status for a buyer. An overall status on a
+  // two-sided referral could instead describe the sale.
+  const singleBuyer = clientType === 'Buyer' && existing.clientType === 'Buyer';
+  const purchase = parsed.data.buyStatus ??
+    (singleBuyer && parsed.data.status !== existing.status ? parsed.data.status : undefined);
+  const purchaseChanged = purchase !== undefined && purchase !== existing.buyStatus;
+  if (purchaseChanged && existing.clientType === 'Both' && session.user.role === 'agent' &&
+      !canManageReferral(session, { org: existing.org, buySideAgent: existing.buySideAgent })) {
+    return new NextResponse('Forbidden', { status: 403 });
+  }
   const canEditBorrowerContact =
     session.user.role === 'admin' ||
     session.user.role === 'manager' ||
@@ -297,6 +310,13 @@ export async function PATCH(request: NextRequest, context: RouteContext): Promis
 
     // Put all updatePayload fields in $set
     const setFields: Record<string, unknown> = { ...updatePayload };
+    if (purchaseChanged) {
+      setFields.buyStatus = purchase;
+      setFields.buyLostReason = purchase === 'Lost' ? parsed.data.lostReason ?? null : null;
+      if (purchase === 'Paired') setFields.buyContactAttempted = false;
+    } else if (singleBuyer && existing.buyStatus === 'Lost' && parsed.data.lostReason !== undefined) {
+      setFields.buyLostReason = parsed.data.lostReason;
+    }
 
     // Keep the lost reason consistent with the status being written: stamp the
     // source when a reason is supplied, and drop a stale reason if the referral is
@@ -333,6 +353,9 @@ export async function PATCH(request: NextRequest, context: RouteContext): Promis
   if (!referral) {
     return new NextResponse('Not found', { status: 404 });
   }
+
+  const stage = fubBuyerStage(referral);
+  if (stage && stage !== fubBuyerStage(existing)) await queueFubBuyerStage(context.params.id);
 
   if (preApprovalAmountCents !== undefined) {
     const commissionBasisPoints =

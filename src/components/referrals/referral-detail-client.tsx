@@ -1720,7 +1720,8 @@ export function ReferralDetailClient({ referral: initialReferral, viewerRole, no
               borrowerName={referral.borrower.name}
               viewerRole={viewerRole}
               refreshKey={JSON.stringify([
-                fubRevision, effectiveHeaderStatus, referral.buyStatus, referral.sellStatus,
+                fubRevision, effectiveHeaderStatus, referral.buyStatus, referral.sellStatus, referral.statusLastUpdated,
+                referralDeals.filter(deal => deal.side === 'buy').map(deal => [deal._id, deal.status, deal.usedAssignedAgent]),
                 fubAgent?._id ?? fubAgent?.id, fubReferralRoute(referral), fubAgent?.name, fubAgent?.email, fubAgent?.phone,
                 mcContact?.id, mcContact?.name, mcContact?.email, mcContact?.phone, referral.source,
                 referral.borrower.email, referral.borrower.phone,

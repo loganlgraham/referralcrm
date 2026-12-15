@@ -55,6 +55,13 @@ export function IntelligencePanel({ referralId, borrowerName, viewerRole, refres
     }
   }, [apply, referralId]);
 
+  // Give the background update time to finish without polling the activity service indefinitely.
+  useEffect(() => {
+    if (link?.stageSync?.state !== 'pending') return;
+    const timers = [2500, 7000, 16000].map(ms => window.setTimeout(() => void load(), ms));
+    return () => timers.forEach(timer => window.clearTimeout(timer));
+  }, [load, link?.personId, link?.stageSync?.state]);
+
   useEffect(() => {
     void load();
   }, [load, refreshKey]);
@@ -161,6 +168,11 @@ export function IntelligencePanel({ referralId, borrowerName, viewerRole, refres
       </div>
       <p className="mt-1 text-sm text-foreground-muted">Stored Follow Up Boss activity for the linked customer.</p>
       <ActivityBody access={access} link={link} activity={activity} onRetry={() => void load(true)} />
+      {!editing && link?.stageTarget && (
+        <div className="mt-2 text-sm">
+          <SyncBuyerStage key={link.personId} referralId={referralId} link={link} onRefresh={() => void load(true)} />
+        </div>
+      )}
       {access === 'allowed' && link && !editing && activity.status !== 'not_configured' && (
         <ReferralAutomations
           key={`${referralId}:${link.personId}:${refreshKey}:${automationRevision}`}
@@ -216,6 +228,37 @@ export function IntelligencePanel({ referralId, borrowerName, viewerRole, refres
   );
 }
 
+function SyncBuyerStage({ referralId, link, onRefresh }: { referralId: string; link: PanelLink; onRefresh: () => void }) {
+  const [working, setWorking] = useState(false);
+  const [failed, setFailed] = useState(false);
+  if (!link.stageTarget || link.stageSync?.state === 'pending' || link.stageSync?.state === 'shared') return null;
+  async function sync() {
+    setWorking(true);
+    setFailed(false);
+    try {
+      const response = await fetch(`/api/referrals/${referralId}/intelligence`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ expectedPersonId: link.personId, expectedStage: link.stageTarget }),
+      });
+      if (!response.ok) setFailed(true);
+      onRefresh();
+    } catch {
+      setFailed(true);
+    } finally {
+      setWorking(false);
+    }
+  }
+  return (
+    <>
+      <button type="button" className={buttonClasses({ variant: 'secondary', size: 'sm' })} onClick={() => void sync()} disabled={working}>
+        {working ? 'Updating…' : `Sync buyer to ${link.stageTarget}`}
+      </button>
+      {failed && <p role="alert">Check the linked buyer and try again.</p>}
+    </>
+  );
+}
+
 function ActivityBody({
   access,
   link,
@@ -246,11 +289,20 @@ function ActivityBody({
     );
   }
   if (!link) return <p className="mt-4 text-sm">This customer isn&apos;t linked.</p>;
+  const sync = link.stageSync;
+  const stageNotice = sync?.state === 'pending'
+    ? 'Updating the buyer’s stage in FUB…'
+    : sync?.state === 'retry'
+      ? 'The buyer’s stage update is delayed. Referrio will retry automatically.'
+      : sync?.state === 'shared'
+        ? 'Stage unchanged. Another buyer referral uses this FUB contact. Check both links before moving it to Nurture or Trash.'
+        : null;
   if (activity.status === 'unavailable' || activity.status === 'not_requested') {
     if (activity.status === 'not_requested') return null;
     return (
       <div className="mt-4 flex flex-wrap items-center gap-2 text-sm">
         <p>Activity couldn&apos;t load.</p>
+        {stageNotice && <p role="status">{stageNotice}</p>}
         <button className={buttonClasses({ variant: 'secondary', size: 'sm' })} type="button" onClick={onRetry}>Retry activity</button>
       </div>
     );
@@ -261,9 +313,13 @@ function ActivityBody({
       <dl>
         <div className="flex flex-wrap items-baseline gap-x-2">
           <dt className="font-semibold">FUB stage</dt>
-          <dd>{activity.personStage ?? 'Unavailable'}</dd>
+          <dd>{sync?.state === 'confirmed' ? sync.stage : activity.personStage ?? 'Unavailable'}</dd>
         </div>
       </dl>
+      {stageNotice && <p role="status">{stageNotice}</p>}
+      {sync?.state === 'confirmed' && sync.stage !== activity.personStage && (
+        <p className="text-xs text-foreground-muted">FUB confirmed this stage at {new Date(sync.at).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}. Stored activity may take a few minutes to catch up.</p>
+      )}
       {activity.status === 'no_activity' ? (
         <>
           <p>No activity is stored for this contact.</p>

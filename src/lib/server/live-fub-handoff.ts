@@ -5,6 +5,7 @@ import { getVercelOidcToken } from '@vercel/functions/oidc';
 import type { AutomationList, FubEnrollment } from '@/lib/fub/automations';
 import { fubAssignmentTags } from '@/lib/fub/fub-send-policy';
 import type { FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
+import { confirmsBuyerStage, type FubBuyerStage } from '@/lib/fub/buyer-stage';
 import { cleanFubIntakeBody } from '@/lib/fub/intake-note';
 import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
 import { trustedIntelligenceUrl } from '@/lib/intelligence/remote';
@@ -78,6 +79,17 @@ async function perform<T>(operation: string, input: unknown): Promise<T> {
 }
 export function readFubAutomations(personId: number, includeChoices: boolean) {
   return perform<AutomationList>('automation_list', { personId, includeChoices });
+}
+
+export async function updateFubBuyerStage(personId: number, stage: FubBuyerStage) {
+  const receipt = await perform<{ personId: number; stage: string; changed: boolean }>(
+    'update_stage', { personId, stage },
+  );
+  if (receipt.personId !== personId || typeof receipt.changed !== 'boolean' ||
+      !confirmsBuyerStage(stage, receipt.stage, receipt.changed)) {
+    throw new MockFubOperationError('ambiguous', 'stage_unconfirmed', 'Follow Up Boss could not confirm the buyer stage.');
+  }
+  return receipt;
 }
 
 export function startFubAutomation(personId: number, automationId: number, previousId: number) {

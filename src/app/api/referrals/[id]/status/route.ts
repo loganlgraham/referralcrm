@@ -18,6 +18,7 @@ import { resolveAuditActorId } from '@/lib/server/audit';
 import { dealStatusToDisplay } from '@/lib/format-notification-content';
 import { inferStateFromPostalCode } from '@/utils/location';
 import { recordContactTiming } from '@/lib/server/contact-timing';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { createAdminNotifications } from '@/lib/server/notifications';
 import { maybeNotifyAdminsOnUpdateRequestResponse } from '@/lib/server/update-request-response';
 import { hasAhaOosAgentAttached } from '@/lib/server/auto-update-reminders';
@@ -148,9 +149,27 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
   }
 
   if (
+    parsed.data.status === 'Under Contract' &&
+    parsed.data.contractDetails &&
+    parsed.data.contractDetails.dealSide !== requestSide
+  ) {
+    return NextResponse.json(
+      { error: { side: ['Choose the same side for the referral and the contract.'] } },
+      { status: 422 }
+    );
+  }
+
+  // The inferred default is buy when the same agent is assigned to both sides.
+  // Authorize the requested slot directly, without the general assignment fallback.
+  const requestedAgentId = getAgentIdForSide({
+    buySideAgent: referral.buySideAgent,
+    sellSideAgent: referral.sellSideAgent,
+  }, requestSide);
+  if (
     session.user.role === 'agent' &&
-    sideFromAgent &&
-    requestSide !== sideFromAgent
+    (referral.clientType === 'Both'
+      ? !currentAgentId || currentAgentId !== requestedAgentId
+      : sideFromAgent && requestSide !== sideFromAgent)
   ) {
     return NextResponse.json(
       { error: { side: ['Agents can only update statuses for their assigned side.'] } },
@@ -176,11 +195,15 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       ? new Date(referral.statusLastUpdated)
       : null;
   const actorId = resolveAuditActorId(session.user.id);
+  const previousBuyStatus = referral.buyStatus;
+  const previousBuyLostReason = referral.buyLostReason;
   if (shouldPersistReferralStatus) {
     if (requestSide === 'sell') {
       referral.sellStatus = nextStatus;
     } else {
       referral.buyStatus = nextStatus;
+      referral.buyLostReason = nextStatus === 'Lost' ? parsed.data.lostReason ?? null : null;
+      if (nextStatus === 'Paired' && previousBuyStatus !== 'Paired') referral.buyContactAttempted = false;
     }
     referral.status = deriveReferralStatusFromSides(
       referral.buyStatus ?? previousStatus,
@@ -204,10 +227,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
 
     referral.audit.push(auditEntry as any);
 
-    // Keyed on the derived aggregate status, not the requested side status: a
-    // single-side loss on a Both referral does not aggregate to Lost and must not
-    // record a reason. A payload without a reason leaves an existing one alone so
-    // that changing one side cannot wipe the other side's reported reason.
+    // The shared reporting reason applies only when the whole referral is Lost.
     const previousLostReason = referral.lostReason ?? null;
     const nextLostReason =
       referral.status === 'Lost' ? parsed.data.lostReason ?? previousLostReason : null;
@@ -359,7 +379,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
 
   if (shouldPersistReferralStatus && parsed.data.status === 'Under Contract') {
     const details = parsed.data.contractDetails;
-    const underContractSide: ReferralSide = details?.dealSide ?? requestSide;
+    const underContractSide = requestSide;
     const underContractUsedAfc = isSellSide(underContractSide)
       ? false
       : typeof parsed.data.usedAfc === 'boolean'
@@ -618,6 +638,7 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
         referral.sellStatus = 'Lost';
       } else {
         referral.buyStatus = 'Lost';
+        referral.buyLostReason = null;
       }
       const nextAggregate = deriveReferralStatusFromSides(
         referral.buyStatus,
@@ -719,8 +740,13 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       syncError = await forceLostForUnassignedDeal();
     }
   }
+  const buyerChanged = requestSide === 'buy' && (referral.buyStatus !== previousBuyStatus ||
+    (referral.buyStatus === 'Lost' && referral.buyLostReason !== previousBuyLostReason));
   if (shouldPersistReferralStatus || slaModified) {
     await referral.save();
+    if (buyerChanged && referral.buyStatus !== 'Paired') {
+      await queueFubBuyerStage(String(referral._id));
+    }
   }
 
   // A deal on one side may change while the referral's overall status stays the same.
@@ -837,6 +863,11 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
     (fubReferralRoute(referral) !== null || !routingAgent(referral))
       ? await sendOnPair(String(referral._id), session, referralAgentSlotId(routingAgent(referral)) ?? '')
       : null;
+
+  // A successful handoff handles its own stage, including note-only reengagement.
+  if (buyerChanged && sideStatus === 'Paired' && !pairedHandoff?.sent) {
+    await queueFubBuyerStage(String(referral._id));
+  }
 
   return NextResponse.json({
     id: referral._id.toString(),

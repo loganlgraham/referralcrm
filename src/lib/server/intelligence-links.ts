@@ -2,6 +2,8 @@ import { Types } from 'mongoose';
 import { IntelligenceAccess, IntelligenceAgentLink, IntelligenceLink } from '@/models/intelligence-link';
 import { setAgentLink, setCustomerLink, type AgentLink, type CustomerLink, type LinkRepository } from '@/lib/intelligence/links';
 import type { IntelligenceOrg } from '@/lib/intelligence/panel';
+import { VERIFIED_FUB_ACCOUNT_ID, VERIFIED_FUB_ORGANIZATION } from '@/lib/intelligence/access-control';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 
 export async function readCustomerLink(input: {
   organization: IntelligenceOrg;
@@ -14,9 +16,27 @@ export async function readCustomerLink(input: {
     fubAccountId: input.fubAccountId,
     referralId: new Types.ObjectId(input.referralId),
     participantKey: input.participantKey,
-  }).lean<{ _id: Types.ObjectId; fubPersonId: number | null; audit?: CustomerLink['audit'] } | null>();
+  }).lean<{
+    _id: Types.ObjectId;
+    fubPersonId: number | null;
+    audit?: CustomerLink['audit'];
+    stageSyncDueAt?: Date;
+    stageSyncLeaseUntil?: Date;
+    stageSyncAttempts?: number;
+    stageSyncSharedContact?: boolean;
+    stageSyncConfirmed?: { stage: string; at: Date };
+  } | null>();
   if (!doc) return null;
+  let stageSync: CustomerLink['stageSync'];
+  if (doc.stageSyncDueAt) {
+    stageSync = { state: doc.stageSyncAttempts && !doc.stageSyncLeaseUntil ? 'retry' : 'pending' };
+  } else if (doc.stageSyncSharedContact) {
+    stageSync = { state: 'shared' };
+  } else if (doc.stageSyncConfirmed?.at && Date.now() - doc.stageSyncConfirmed.at.getTime() < 5 * 60_000) {
+    stageSync = { state: 'confirmed', stage: doc.stageSyncConfirmed.stage, at: doc.stageSyncConfirmed.at.toISOString() };
+  }
   return {
+    stageSync,
     id: String(doc._id),
     organization: input.organization,
     fubAccountId: input.fubAccountId,
@@ -50,6 +70,7 @@ export async function writeCustomerLink(input: {
   const memory = memoryFrom(existing);
   const result = setCustomerLink(memory, input);
   if (!result.ok) return result;
+  const changed = existing?.fubPersonId !== result.link.fubPersonId;
   await IntelligenceLink.findOneAndUpdate(
     {
       organization: input.organization,
@@ -58,10 +79,18 @@ export async function writeCustomerLink(input: {
       participantKey: result.link.participantKey,
     },
     {
+      ...(changed ? { $unset: {
+        stageSyncDueAt: 1, stageSyncLeaseUntil: 1, stageSyncVersion: 1, stageSyncAttempts: 1,
+        stageSyncConfirmed: 1, stageSyncSharedContact: 1,
+      } } : {}),
       $set: { fubPersonId: result.link.fubPersonId, audit: result.link.audit.map((entry) => ({ ...entry, at: new Date(entry.at), actorId: entry.actorId === null ? null : new Types.ObjectId(entry.actorId) })) },
     },
     { upsert: true, new: true },
   );
+  if (result.link.fubPersonId && result.link.participantKey === 'borrower' &&
+      input.organization === VERIFIED_FUB_ORGANIZATION && input.fubAccountId === VERIFIED_FUB_ACCOUNT_ID) {
+    await queueFubBuyerStage(input.referralId, result.link.fubPersonId);
+  }
   return result;
 }
 

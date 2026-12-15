@@ -37,11 +37,13 @@ import { resolveTerminationSnapshotUpdate } from '@/lib/server/terminated-deal-f
 import { dealStatusToDisplay } from '@/lib/format-notification-content';
 import { createAdminNotifications } from '@/lib/server/notifications';
 import { mapDealStatusToReferralStatus } from '@/lib/server/referral-deal-status-mapper';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { type DealStatus } from '@/constants/deals';
 import { type FeeBreakdownVerificationStatus } from '@/lib/fee-verification';
 import {
   deriveReferralStatusFromSides,
   getAgentIdForSide,
+  isReferralSide,
   isSellSide,
   pickPrimarySideForReferral,
   resolveAgentSideForReferral,
@@ -174,6 +176,18 @@ type ReferralAccessSource = {
   lender?: unknown;
   org?: string | null;
 };
+
+// A dual referral's general assignment can point to the other side.
+function agentCanManageSide(
+  session: Session,
+  referral: ReferralAccessSource,
+  side: ReferralSide,
+  knownAgentId?: string | null
+): boolean {
+  const assignedAgent = side === 'buy' ? referral.buySideAgent : referral.sellSideAgent;
+  return canManageReferral(session, { assignedAgent, org: referral.org ?? '' }) ||
+    Boolean(knownAgentId && knownAgentId === refId(assignedAgent));
+}
 
 async function callerMayManageReferral(
   session: Session,
@@ -931,10 +945,20 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   const resolvedSide = (parsed.data.side ?? creatorSide ?? fallbackSide) as ReferralSide;
 
   if (
+    (referralForCreate.clientType === 'Buyer' && resolvedSide !== 'buy') ||
+    (referralForCreate.clientType === 'Seller' && resolvedSide !== 'sell')
+  ) {
+    return NextResponse.json(
+      { error: { side: ['Choose the same side for the referral and the contract.'] } },
+      { status: 422 }
+    );
+  }
+
+  if (
     session.user.role === 'agent' &&
-    parsed.data.side &&
-    creatorSide &&
-    parsed.data.side !== creatorSide
+    (referralForCreate.clientType === 'Both'
+      ? !agentCanManageSide(session, referralForCreate, resolvedSide, sessionAgentId?.toString())
+      : creatorSide && resolvedSide !== creatorSide)
   ) {
     return NextResponse.json(
       { error: { side: ['Agents can only create deals for their assigned side.'] } },
@@ -1011,6 +1035,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   if (referralForCreate) {
     let referralUpdated = false;
     const previousReferralStatus = referralForCreate.status ?? null;
+    const previousBuyStatus = referralForCreate.buyStatus;
+    const previousBuyLostReason = referralForCreate.buyLostReason;
     if (parsed.data.propertyAddress !== undefined) {
       referralForCreate.propertyAddress = parsed.data.propertyAddress ?? '';
       referralUpdated = true;
@@ -1041,6 +1067,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         referralForCreate.sellStatus = nextReferralStatus;
       } else {
         referralForCreate.buyStatus = nextReferralStatus;
+        referralForCreate.buyLostReason = null;
       }
       const derivedStatus = deriveReferralStatusFromSides(
         referralForCreate.buyStatus ?? referralForCreate.status,
@@ -1063,6 +1090,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         referralForCreate.sellStatus = 'Lost';
       } else {
         referralForCreate.buyStatus = 'Lost';
+        referralForCreate.buyLostReason = null;
       }
       referralForCreate.status = deriveReferralStatusFromSides(
         referralForCreate.buyStatus ?? 'Lost',
@@ -1089,6 +1117,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     if (referralUpdated) {
       await referralForCreate.save();
+      const buyerChanged = referralForCreate.buyStatus !== previousBuyStatus ||
+        (referralForCreate.buyStatus === 'Lost' && referralForCreate.buyLostReason !== previousBuyLostReason);
+      if (resolvedSide === 'buy' && referralForCreate.clientType !== 'Seller' && buyerChanged) {
+        await queueFubBuyerStage(String(referralForCreate._id));
+      }
     }
 
     await reconcileClosingAdminTasks({
@@ -1178,6 +1211,19 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     .populate('lender', 'name email _id userId');
   if (!(await callerMayManageReferral(session, referral))) {
     return new NextResponse('Forbidden', { status: 403 });
+  }
+  if (role === 'agent' && referral?.clientType === 'Both') {
+    // Changing the side requires authority over both the original and destination side.
+    if (
+      !isReferralSide(existingPayment.side) ||
+      !agentCanManageSide(session, referral, existingPayment.side) ||
+      (parsed.data.side && !agentCanManageSide(session, referral, parsed.data.side))
+    ) {
+      return NextResponse.json(
+        { error: { side: ['Agents can only update deals for their assigned side.'] } },
+        { status: 403 }
+      );
+    }
   }
   const isAgentOrigin = referral?.origin === 'agent';
 
@@ -1466,6 +1512,8 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
 
     const now = new Date();
     const previousReferralStatus = referral.status ?? null;
+    const previousBuyStatus = referral.buyStatus;
+    const previousBuyLostReason = referral.buyLostReason;
     const sla = (referral.sla ??= {} as any);
     let slaChanged = false;
     let referralStatusChanged = false;
@@ -1488,6 +1536,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
         referral.sellStatus = 'Lost';
       } else {
         referral.buyStatus = 'Lost';
+        referral.buyLostReason = null;
       }
 
       const nextDerivedLostStatus = deriveReferralStatusFromSides(
@@ -1534,6 +1583,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
         referral.sellStatus = nextReferralStatus;
       } else {
         referral.buyStatus = nextReferralStatus;
+        referral.buyLostReason = nextReferralStatus === 'Lost' ? parsed.data.lostReason ?? null : null;
       }
       const nextSummaryStatus = deriveReferralStatusFromSides(
         referral.buyStatus ?? referral.status,
@@ -1716,6 +1766,12 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     referralStatusLastUpdatedSnapshot = referral.statusLastUpdated
       ? referral.statusLastUpdated.toISOString()
       : null;
+
+    const buyerChanged = referral.buyStatus !== previousBuyStatus ||
+      (referral.buyStatus === 'Lost' && referral.buyLostReason !== previousBuyLostReason);
+    if (effectiveSide === 'buy' && referral.clientType !== 'Seller' && buyerChanged) {
+      await queueFubBuyerStage(String(referral._id));
+    }
 
     const transitionedDealToUnderContract =
       parsed.data.status === 'under_contract' && previousStatus !== 'under_contract';

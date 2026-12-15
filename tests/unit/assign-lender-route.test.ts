@@ -3,6 +3,7 @@ import { connectMongo } from '@/lib/mongoose';
 import { Referral } from '@/models/referral';
 import { LenderMC } from '@/models/lender';
 import { logReferralActivity } from '@/lib/server/activities';
+import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { generateAndReconcileAdminTasks } from '@/lib/server/admin-task-reconciler';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
 
@@ -28,6 +29,8 @@ jest.mock('next/server', () => {
     NextResponse: MockNextResponse,
   };
 });
+
+jest.mock('@/lib/server/fub-stage-sync', () => ({ queueFubBuyerStage: jest.fn() }));
 
 jest.mock('@/lib/auth', () => ({
   getCurrentSession: jest.fn(),
@@ -168,7 +171,7 @@ describe('POST /api/referrals/[id]/assign-lender', () => {
   });
 
   it('advances agent-origin New Lead referrals to Paired and sets lastPairedAt', async () => {
-    const referral = makeReferralDoc();
+    const referral = makeReferralDoc({ buyContactAttempted: true });
     mockReferralFindById(referral);
 
     const response = await postHandler(makeRequest({ lenderId: 'lender-1' }), {
@@ -179,6 +182,8 @@ describe('POST /api/referrals/[id]/assign-lender', () => {
     expect(response.body).toEqual({ id: 'ref-1', status: 'Paired' });
     expect(referral.status).toBe('Paired');
     expect(referral.buyStatus).toBe('Paired');
+    expect(referral.buyContactAttempted).toBe(false);
+    expect(queueFubBuyerStage).toHaveBeenCalledWith('ref-1');
     expect(referral.sla.lastPairedAt).toBeInstanceOf(Date);
     expect(referral.audit.some((entry: { field?: string; newValue?: string }) => entry.field === 'status' && entry.newValue === 'Paired')).toBe(
       true
@@ -243,6 +248,7 @@ describe('POST /api/referrals/[id]/assign-lender', () => {
     expect(response.status).toBe(200);
     expect(referral.status).toBe('In Communication');
     expect(referral.buyStatus).toBe('In Communication');
+    expect(queueFubBuyerStage).not.toHaveBeenCalled();
     expect(referral.sla.lastPairedAt).toBeUndefined();
     expect(mockedGenerateAndReconcileAdminTasks).not.toHaveBeenCalled();
   });

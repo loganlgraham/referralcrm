@@ -19,6 +19,10 @@
       "schedule": "0 15 * * *"
     },
     {
+      "path": "/api/cron/fub-buyer-stages",
+      "schedule": "*/5 * * * *"
+    },
+    {
       "path": "/api/daily-market-brief",
       "schedule": "0 6 * * *"
     },

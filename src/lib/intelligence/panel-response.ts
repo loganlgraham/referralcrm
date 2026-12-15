@@ -1,6 +1,13 @@
 import type { RemoteCustomer, RemoteResult } from '@/lib/intelligence/remote';
+import type { BuyerStageSync } from '@/lib/intelligence/links';
+import type { FubBuyerStage } from '@/lib/fub/buyer-stage';
 
-export type PanelLink = { personId: number; participantKey: string };
+export type PanelLink = {
+  personId: number;
+  participantKey: string;
+  stageSync?: BuyerStageSync;
+  stageTarget?: FubBuyerStage;
+};
 
 export type PanelActivity =
   | { status: 'not_requested' }
@@ -46,13 +53,19 @@ export function savedPanel(personId: number | null, participantKey: string): Pan
 
 /** The saved person id stays on the response when the activity read fails. */
 export function panelFromRead(input: {
+  stageSync?: BuyerStageSync;
+  stageTarget?: FubBuyerStage;
   participantKey: string;
   personId: number | null;
   referrioAgent: string | null;
   remote: RemoteResult | null;
   agentsDiffer: boolean;
 }): PanelResponse {
-  const link = input.personId ? { personId: input.personId, participantKey: input.participantKey } : null;
+  const link = input.personId ? {
+    personId: input.personId, participantKey: input.participantKey,
+    ...(input.stageSync ? { stageSync: input.stageSync } : {}),
+    ...(input.stageTarget ? { stageTarget: input.stageTarget } : {}),
+  } : null;
   if (input.remote?.state === 'unavailable' && input.remote.reason === 'not_configured') {
     return { officialScoring: false, access: 'allowed', link, activity: { status: 'not_configured' } };
   }
