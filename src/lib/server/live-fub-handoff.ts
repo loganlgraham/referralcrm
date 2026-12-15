@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { getVercelOidcToken } from '@vercel/functions/oidc';
 
 import type { AutomationList, FubEnrollment } from '@/lib/fub/automations';
+import { fubAssignmentTags } from '@/lib/fub/fub-send-policy';
 import type { FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 import { cleanFubIntakeBody } from '@/lib/fub/intake-note';
 import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
@@ -96,8 +97,11 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
   return {
     updateContact: async (input) => {
       const result = await perform<{ personId: number; assignedUserId: number; tags?: string[]; customFields: FubContactCustomFields }>('update_contact', input);
+      const requiredTags = input.intakeRoute === 'AHA_OOS'
+        ? [...fubAssignmentTags(input.route), ...(input.mcTag ? [input.mcTag] : [])]
+        : input.route === 'AGIT' ? ['AGIT'] : [];
       if (result.personId !== input.personId || result.assignedUserId !== (input.transferToUserId ?? input.expectedOwnerId)
-        || (input.route === 'AGIT' && !result.tags?.includes('AGIT'))
+        || requiredTags.some(tag => !result.tags?.includes(tag))
         || Object.entries(input.customFields).some(([key, value]) => result.customFields?.[key as keyof FubContactCustomFields] !== value)) {
         throw new MockFubOperationError('ambiguous', 'update_unconfirmed', 'Check the customer in FUB. The update could not be confirmed.');
       }
@@ -155,6 +159,7 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
 }
 
 type Original = {
+  referralId?: unknown;
   from?: string;
   to?: string[];
   cc?: string[];
@@ -166,9 +171,13 @@ type Original = {
   fields?: Array<{ label: string; value: string }>;
 };
 
-export async function readIntakeForHandoff(messageId: string) {
+export async function readIntakeForHandoff(messageId: string, requiredReferralId?: string) {
   let original =
     await InboundReferralMessage.findById(messageId).lean<Original>();
+  // New email sends must use their own archived message, even in the isolated fixture.
+  if (requiredReferralId && String(original?.referralId) !== requiredReferralId) {
+    throw new Error('The original email does not match this referral.');
+  }
   if (!original) {
     // Records imported before original emails were archived carry their Resend receiving ID.
     const res = await fetch(

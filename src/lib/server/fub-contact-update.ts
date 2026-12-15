@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 
 import { buildFubContactCustomFields, FUB_CONTACT_CUSTOM_FIELD_NAMES, type FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
-import { AFC_FUB_LENDER_ID, LOGAN_FUB_BROKER_ID, shouldStartFubAudit, type MockFubNoteInput, type VerifiedAgentMapping } from '@/lib/fub/fub-send-policy';
+import { AFC_FUB_LENDER_ID, KRISTEN_FUB_BROKER_ID, LOGAN_FUB_BROKER_ID, shouldStartFubAudit, type MockFubNoteInput, type VerifiedAgentMapping } from '@/lib/fub/fub-send-policy';
+import { extractFubMcTag } from '@/lib/fub/mc-tag';
 import { MockFubOperationError, type MockFubApprovalResult, type MockFubClient } from '@/lib/fub/mock-fub-orchestrator';
 import { fubReferralRoute, routingAgent, type FubReferralRoute } from '@/lib/referral-routing';
 import { buildFubReengagementNote, buildMortgageConsultantNote, resolveMortgageConsultant } from '@/lib/server/fub-mortgage-consultants';
@@ -9,10 +10,12 @@ import { FubSendAttempt, MockFubSendAttempt, type FubContactUpdateState, type Mo
 
 export type SendReceipt = Pick<MockFubSendAttemptRecord, '_id' | 'status' | 'approvalKey' | 'personId' |
   'selectedAgentId' | 'selectedAgentName' | 'selectionSource' | 'fubUserId' | 'steps' | 'earlyRoute' |
-  'route' | 'contactUpdate' | 'consultantId'>;
+  'route' | 'contactUpdate' | 'consultantId' | 'initiatedBy' | 'intakeFinishedAt' | 'completedAt'>;
 
 type ContactPlan = {
   route: FubReferralRoute;
+  intakeRoute?: 'AHA_OOS';
+  mcTag?: string;
   personId: number;
   expectedOwnerId: number;
   fields: FubContactCustomFields;
@@ -47,6 +50,8 @@ export function consultantNote(referralId: string, referral: Record<string, any>
     : buildMortgageConsultantNote(referralId, referral.lender, referral.source);
 }
 
+export const OOS_TO_AHA_REVIEW = 'Manual review required. This referral started as OOS and now has an AHA agent. Check the owner, lead source and tags in FUB before any transfer.';
+
 /** A receipt, never today's intake mailbox, determines the destination of an update. */
 export async function planContactUpdate(
   receipt: SendReceipt,
@@ -65,10 +70,17 @@ export async function planContactUpdate(
   const assignment = completed('assign_agent');
   // Older sends can only be extended when their own receipts prove the route and owner.
   const tags = Array.isArray(assignment?.tags) ? assignment.tags : [];
-  const route = receipt.route ?? receipt.earlyRoute ?? (tags.includes('AGIT') ? 'AGIT'
+  const originalRoute = receipt.route ?? receipt.earlyRoute ?? (tags.includes('AGIT') ? 'AGIT'
     : tags.includes('OOS Referral') ? 'AHA_OOS' : tags.includes('AFCLead') ? 'AHA' : undefined);
-  if (!route || !assignment) return { preview };
+  if (!originalRoute || !assignment) return { preview };
+  const assignedRoute = fubReferralRoute(referral);
+  const earlyOos = receipt.earlyRoute === 'AHA_OOS' && originalRoute === 'AHA_OOS';
+  // Only an early OOS push with no confirmed agent can change to AGIT.
+  // Once confirmed the agent and designation must match the update receipt.
+  const firstAgent = !saved?.agentId && !receipt.selectedAgentId;
+  const route = saved?.agentRoute ?? (earlyOos && firstAgent && assignedRoute === 'AGIT' ? 'AGIT' : originalRoute);
   preview.designation = route;
+  if (earlyOos && assignedRoute === 'AHA') return hold(OOS_TO_AHA_REVIEW);
   if (saved?.status === 'running') {
     if (Date.now() - new Date(saved.at).getTime() > 120_000) preview.attemptStatus = 'ambiguous';
     return { preview };
@@ -85,13 +97,16 @@ export async function planContactUpdate(
       (!preserved && assignment.assignedUserId !== receipt.fubUserId)) {
     return hold('Review the original FUB assignment before updating.');
   }
+  if (earlyOos && (expectedOwnerId !== KRISTEN_FUB_BROKER_ID || preserved || route === 'AHA')) {
+    return hold('Review the FUB owner before updating this OOS referral.');
+  }
   const agent = routingAgent<Record<string, any>>(referral);
   const agentId = agent?._id?.toString();
   const consultantId = referral.lender?._id?.toString();
   const previousAgent = saved?.agentId ?? receipt.selectedAgentId?.toString();
   const previousConsultant = saved?.consultantId ?? receipt.consultantId;
   const label = (route === 'AHA_OOS' ? 'OOS' : route) + ' agent';
-  if (agent && (fubReferralRoute(referral) !== route || (previousAgent && previousAgent !== agentId))) {
+  if (agent && (assignedRoute !== route || (previousAgent && previousAgent !== agentId))) {
     return hold('The assigned agent differs from the original ' + label + ' selection. Review the FUB record.');
   }
   if (previousConsultant && consultantId && consultantId !== previousConsultant) {
@@ -102,7 +117,9 @@ export async function planContactUpdate(
     mortgageConsultant: resolveMortgageConsultant(referral.lender, referral.source),
     outOfStateAgent: agent,
   });
-  const original = completed('populate_fields')?.customFields as FubContactCustomFields | undefined;
+  const populated = completed('populate_fields');
+  const mcTag = earlyOos && typeof populated?.mcTag === 'string' ? extractFubMcTag({ mc: populated.mcTag }) : null;
+  const original = populated?.customFields as FubContactCustomFields | undefined;
   const confirmed = { ...original, ...saved?.fields };
   const fields: FubContactCustomFields = {};
   for (const key of FUB_CONTACT_CUSTOM_FIELD_NAMES) {
@@ -131,7 +148,7 @@ export async function planContactUpdate(
   const audit = !!saved?.auditPending || (!!transferToUserId && shouldStartFubAudit(route, handoffStage(referral)));
   const updates: string[] = [];
   const waitingFor: string[] = [];
-  const updateAgent = transferToUserId || saved?.auditPending || Object.keys(fields).some(key => key.startsWith('customOOS'));
+  const updateAgent = (earlyOos && firstAgent && agentId) || transferToUserId || saved?.auditPending || Object.keys(fields).some(key => key.startsWith('customOOS'));
   const updateConsultant = note || Object.keys(fields).some(key => key.startsWith('customMC'));
   if (updateAgent) updates.push(label);
   if (updateConsultant) updates.push('mortgage consultant');
@@ -147,6 +164,8 @@ export async function planContactUpdate(
     key.startsWith('customMC') ? updateConsultant : updateAgent));
   const plan = {
     route, personId, expectedOwnerId, fields, agentId, consultantId, transferToUserId, note, audit,
+    ...(earlyOos ? { intakeRoute: 'AHA_OOS' as const } : {}),
+    ...(mcTag ? { mcTag } : {}),
     ...(Object.keys(confirmedFields).length ? { confirmedFields } : {}),
   };
   preview.updates = updates;
@@ -196,12 +215,17 @@ export async function applyContactUpdate(input: {
     await client.updateContact({
       personId: plan.personId, expectedOwnerId: plan.expectedOwnerId, route: plan.route,
       customFields: plan.fields,
+      ...(plan.intakeRoute ? { intakeRoute: plan.intakeRoute } : {}),
+      ...(plan.mcTag ? { mcTag: plan.mcTag } : {}),
       ...(plan.confirmedFields ? { confirmedFields: plan.confirmedFields } : {}),
       ...(plan.transferToUserId ? { transferToUserId: plan.transferToUserId } : {}),
       operationKey: approvalKey + ':update_contact',
     });
     state.fields = { ...state.fields, ...plan.fields };
-    if (plan.agentId) state.agentId = plan.agentId;
+    if (plan.agentId) {
+      state.agentId = plan.agentId;
+      state.agentRoute = plan.route;
+    }
     if (plan.consultantId) state.consultantId = plan.consultantId;
     if (plan.transferToUserId) {
       state.transfer = { userId: plan.transferToUserId, beganAt, at: new Date() };

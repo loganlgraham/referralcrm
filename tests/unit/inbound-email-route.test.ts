@@ -1,4 +1,5 @@
 import crypto from 'crypto';
+import { waitUntil } from '@vercel/functions';
 
 import { connectMongo } from '@/lib/mongoose';
 import { Referral } from '@/models/referral';
@@ -9,6 +10,7 @@ import { logReferralActivity } from '@/lib/server/activities';
 import { generateAndReconcileAdminTasks } from '@/lib/server/admin-task-reconciler';
 import { cleanReferralNotes } from '@/lib/server/referral-notes-cleanup';
 import { createAdminNotifications } from '@/lib/server/notifications';
+import { sendNewOosIntakeToFub } from '@/lib/server/mock-fub-send';
 
 let postHandler: typeof import('@/app/api/inbound-email/route').POST;
 
@@ -37,9 +39,13 @@ jest.mock('@/lib/mongoose', () => ({
   connectMongo: jest.fn()
 }));
 
+jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
+jest.mock('@/lib/server/mock-fub-send', () => ({ sendNewOosIntakeToFub: jest.fn() }));
+
 jest.mock('@/models/referral', () => ({
   Referral: {
     findOne: jest.fn(),
+    exists: jest.fn(),
     create: jest.fn()
   }
 }));
@@ -182,6 +188,7 @@ describe('POST /api/inbound-email', () => {
     };
 
     mockedConnectMongo.mockResolvedValue(undefined as never);
+    jest.mocked(sendNewOosIntakeToFub).mockResolvedValue(undefined);
     mockedReferralFindOne.mockReturnValue({
       select: jest.fn().mockResolvedValue(null)
     });
@@ -201,6 +208,95 @@ describe('POST /api/inbound-email', () => {
 
   afterAll(() => {
     process.env = originalEnv;
+  });
+
+  describe('automatic FUB intake', () => {
+    const rawBody = JSON.stringify({ type: 'email.received', data: { email_id: 'resend-email-1' } });
+    const deliver = () => postHandler(makeWebhookRequest(rawBody, signBody(rawBody, 'inbound-secret')));
+    const oos = 'import+ahaoos@referrio.app';
+    const aha = 'import+aha@referrio.app';
+    const text = 'First: Taylor\nLast: Buyer\nEmail: taylor@example.test\nPhone: 303-555-0100\nZipLookingIn: 80202\nLoan Number: 111';
+
+    beforeEach(() => {
+      mockResendInboundFetch(text, false, { to: [oos] });
+    });
+
+    it('schedules the new OOS referral once and finishes the import while FUB is still pending', async () => {
+      let finish!: () => void;
+      jest.mocked(sendNewOosIntakeToFub).mockReturnValueOnce(new Promise<void>(resolve => { finish = resolve; }));
+      const response = await deliver();
+      expect(response.status).toBe(200);
+      expect(sendNewOosIntakeToFub).toHaveBeenCalledTimes(1);
+      expect(sendNewOosIntakeToFub).toHaveBeenCalledWith({ referralId: 'ref-1', messageId: 'resend-email-1' });
+      expect(mockedReferralCreate.mock.invocationCallOrder[0]).toBeLessThan(
+        jest.mocked(sendNewOosIntakeToFub).mock.invocationCallOrder[0]
+      );
+      expect(waitUntil).toHaveBeenCalledTimes(1);
+      expect(mockedGenerateAndReconcileAdminTasks).toHaveBeenCalled();
+      expect(mockedSendTransactionalEmail).toHaveBeenCalled();
+      finish();
+      await jest.mocked(waitUntil).mock.calls[0][0];
+    });
+
+    it.each([[aha], [aha, oos], [oos, aha]].map(to => ({ to })))(
+      'keeps explicit AHA recipients manual despite an OOS subject ($to)',
+      async ({ to }) => {
+        mockResendInboundFetch(text, false, { to, subject: 'AHA Out of State Agent Needed' });
+        expect((await deliver()).status).toBe(200);
+        expect(sendNewOosIntakeToFub).not.toHaveBeenCalled();
+        expect(waitUntil).not.toHaveBeenCalled();
+      }
+    );
+
+    it('rejects an unsigned OOS event before reading or pushing a customer', async () => {
+      const response = await postHandler(makeWebhookRequest(rawBody, 'invalid'));
+      expect(response.status).toBe(401);
+      expect(mockedReferralCreate).not.toHaveBeenCalled();
+      expect(sendNewOosIntakeToFub).not.toHaveBeenCalled();
+    });
+
+    it('does not send an earlier referral again when the provider redelivers its message', async () => {
+      mockedReferralFindOne.mockReturnValueOnce({ select: jest.fn().mockResolvedValue({ _id: 'previous' }) });
+      expect((await deliver()).status).toBe(202);
+      expect(mockedReferralCreate).not.toHaveBeenCalled();
+      expect(sendNewOosIntakeToFub).not.toHaveBeenCalled();
+    });
+
+    it('does not push if another delivery creates this referral first', async () => {
+      mockedReferralCreate.mockRejectedValueOnce(new Error('duplicate key'));
+      (Referral.exists as jest.Mock).mockResolvedValueOnce({ _id: 'ref-1' });
+      expect((await deliver()).status).toBe(202);
+      expect(sendNewOosIntakeToFub).not.toHaveBeenCalled();
+      expect(waitUntil).not.toHaveBeenCalled();
+    });
+
+    it('pushes once after saving an OOS referral with a conflicting loan number omitted', async () => {
+      mockedReferralCreate.mockRejectedValueOnce({ code: 11000, keyPattern: { loanFileNumber: 1 } });
+      expect((await deliver()).status).toBe(200);
+      expect(mockedReferralCreate).toHaveBeenCalledTimes(2);
+      expect(mockedReferralCreate.mock.calls[1][0].loanFileNumber).toBeUndefined();
+      expect(sendNewOosIntakeToFub).toHaveBeenCalledTimes(1);
+      expect(mockedReferralCreate.mock.invocationCallOrder[1]).toBeLessThan(
+        jest.mocked(sendNewOosIntakeToFub).mock.invocationCallOrder[0]
+      );
+    });
+
+    it.each(['handoff', 'scheduler'])('preserves the import and notifications after a %s failure', async failure => {
+      const log = jest.spyOn(console, 'error').mockImplementation(() => undefined);
+      try {
+        const error = new Error('Failure with taylor@example.test');
+        if (failure === 'handoff') jest.mocked(sendNewOosIntakeToFub).mockRejectedValueOnce(error);
+        else jest.mocked(waitUntil).mockImplementationOnce(() => { throw error; });
+        expect((await deliver()).status).toBe(200);
+        await expect(jest.mocked(waitUntil).mock.calls[0][0]).resolves.toBeUndefined();
+        expect(mockedGenerateAndReconcileAdminTasks).toHaveBeenCalled();
+        expect(mockedCreateAdminNotifications).toHaveBeenCalled();
+        expect(mockedSendTransactionalEmail).toHaveBeenCalled();
+        expect(log).toHaveBeenCalledWith('Unable to complete the automatic OOS handoff to FUB.', { referralId: 'ref-1' });
+      } finally {
+        log.mockRestore();
+      }
+    });
   });
 
   it('creates referral from deterministic labeled fields without AI fallback', async () => {
@@ -298,6 +394,7 @@ describe('POST /api/inbound-email', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: 'created', referralId: 'ref-1' });
+    expect(sendNewOosIntakeToFub).not.toHaveBeenCalled();
     expect(mockedReferralCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         ahaBucket: 'AHA',
@@ -338,6 +435,7 @@ describe('POST /api/inbound-email', () => {
 
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ status: 'created', referralId: 'ref-1' });
+    expect(sendNewOosIntakeToFub).toHaveBeenCalledWith({ referralId: 'ref-1', messageId: 'resend-email-1' });
     expect(mockedReferralCreate).toHaveBeenCalledWith(
       expect.objectContaining({
         ahaBucket: 'AHA_OOS',

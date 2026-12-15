@@ -15,7 +15,11 @@ export type CustomerLink = {
   referralId: string;
   participantKey: string;
   fubPersonId: number | null;
-  audit: LinkAudit[];
+  audit: Array<LinkAudit | (Omit<LinkAudit, 'actorId' | 'action'> & {
+    actorId: null;
+    action: 'link';
+    initiatedBy: 'inbound_email';
+  })>;
 };
 
 export type AgentLink = {

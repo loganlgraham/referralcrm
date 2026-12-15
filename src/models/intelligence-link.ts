@@ -1,12 +1,27 @@
 import { Schema, model, models, Types } from 'mongoose';
 
-const auditSchema = new Schema(
+const auditFields = {
+  at: { type: Date, required: true },
+  action: { type: String, enum: ['link', 'correct', 'unlink'], required: true },
+  previousPersonId: { type: Number, default: null },
+  nextPersonId: { type: Number, default: null },
+};
+
+const agentAuditSchema = new Schema(
+  { ...auditFields, actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true } },
+  { _id: false },
+);
+
+const customerAuditSchema = new Schema(
   {
-    actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
-    at: { type: Date, required: true },
-    action: { type: String, enum: ['link', 'correct', 'unlink'], required: true },
-    previousPersonId: { type: Number, default: null },
-    nextPersonId: { type: Number, default: null },
+    ...auditFields,
+    initiatedBy: { type: String, enum: ['admin', 'inbound_email'] },
+    actorId: {
+      type: Schema.Types.ObjectId, ref: 'User',
+      required(this: { initiatedBy?: string; action?: string }): boolean {
+        return this.initiatedBy !== 'inbound_email' || this.action !== 'link';
+      },
+    },
   },
   { _id: false },
 );
@@ -18,7 +33,7 @@ const intelligenceLinkSchema = new Schema(
     referralId: { type: Schema.Types.ObjectId, ref: 'Referral', required: true },
     participantKey: { type: String, required: true },
     fubPersonId: { type: Number, default: null },
-    audit: { type: [auditSchema], default: [] },
+    audit: { type: [customerAuditSchema], default: [] },
   },
   { timestamps: true },
 );
@@ -34,7 +49,7 @@ const intelligenceAgentLinkSchema = new Schema(
     fubAccountId: { type: String, required: true },
     agentId: { type: Schema.Types.ObjectId, ref: 'Agent', required: true },
     fubUserId: { type: Number, required: true },
-    audit: { type: [auditSchema], default: [] },
+    audit: { type: [agentAuditSchema], default: [] },
   },
   { timestamps: true },
 );

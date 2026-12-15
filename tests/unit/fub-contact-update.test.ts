@@ -99,6 +99,46 @@ describe('planning additions to a sent referral', () => {
     expect(complete.preview.updates).toEqual(['mortgage consultant']);
   });
 
+  it('lets the first AGIT agent complete an OOS push and keeps that designation on later MC updates', async () => {
+    const saved = receipt('AHA_OOS');
+    saved.steps[2] = step('populate_fields', { mcTag: 'JasonCr', tags: ['Unrelated'], customFields: {} });
+    const first = await plan(saved, { assignedAgent: agent, source: 'Google Search' });
+    expect(first.preview).toMatchObject({ designation: 'AGIT', updates: ['AGIT agent'] });
+    expect(first.plan).toMatchObject({
+      personId, expectedOwnerId: 3, route: 'AGIT', intakeRoute: 'AHA_OOS', mcTag: 'JasonCr',
+      fields: agentFields, audit: false,
+    });
+    saved.contactUpdate = state({ agentId: String(agent._id), agentRoute: 'AGIT', fields: agentFields });
+    const second = await plan(saved, { assignedAgent: agent, lender });
+    expect(second.preview.updates).toEqual(['mortgage consultant']);
+    expect(second.plan).toMatchObject({ route: 'AGIT', mcTag: 'JasonCr', fields: mcFields, audit: false });
+    expect((await plan(saved, { assignedAgent: { ...agent, ahaDesignation: 'AHA_OOS' } })).preview.review).toBeTruthy();
+  });
+
+  it('checks tags without adding placeholder fields when only the AGIT designation is known', async () => {
+    const saved = receipt('AHA_OOS');
+    saved.steps[2] = step('populate_fields', { tags: ['Unrelated'], mcTag: 'Not a valid MC' });
+    const first = await plan(saved, { assignedAgent: { _id: agent._id, ahaDesignation: 'AGIT' } });
+    expect(first.plan).toMatchObject({ route: 'AGIT', intakeRoute: 'AHA_OOS', fields: {}, expectedOwnerId: 3 });
+    expect(first.plan?.mcTag).toBeUndefined();
+  });
+
+  it('does not convert an OOS record with an already confirmed agent into AGIT', async () => {
+    const saved = receipt('AHA_OOS');
+    saved.contactUpdate = state({ agentId: String(agent._id), fields: agentFields });
+    expect((await plan(saved, { assignedAgent: agent })).preview.review).toBeTruthy();
+    expect((await plan({ ...receipt('AHA_OOS'), earlyRoute: undefined, selectedAgentId: agent._id },
+      { assignedAgent: agent })).preview.review).toBeTruthy();
+  });
+
+  it('holds the entire early OOS update for manual review if an AHA agent is assigned', async () => {
+    const saved = receipt('AHA_OOS');
+    const result = await plan(saved, { assignedAgent: ahaAgent, lender });
+    expect(result.preview.review).toMatch(/manual review.*OOS.*AHA/i);
+    expect(result.plan).toBeUndefined();
+    expect(resolveAgent).not.toHaveBeenCalled();
+  });
+
   it('uses the sell agent for a seller and waits for the buy agent on a dual-sided referral', async () => {
     const contacts = { sellSideAgent: agent, assignedAgent: agent };
     expect((await plan(receipt(), { ...contacts, clientType: 'Seller' })).plan?.fields).toEqual(agentFields);

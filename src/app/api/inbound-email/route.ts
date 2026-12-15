@@ -1,3 +1,4 @@
+import { waitUntil } from '@vercel/functions';
 import { NextRequest, NextResponse } from 'next/server';
 import { Types } from 'mongoose';
 
@@ -28,6 +29,10 @@ import {
 } from '@/lib/server/resend-webhook-signature';
 import { getReferralNotificationRecipients } from '@/lib/server/cc-recipients';
 import { applyIntakeAgentSuggestion, canPersistAutoAgentAssignment } from '@/lib/server/agent-auto-suggest';
+import { sendNewOosIntakeToFub } from '@/lib/server/mock-fub-send';
+
+// The background handoff shares the webhook's time budget, including the ordered notes.
+export const maxDuration = 300;
 
 interface NormalizedAttachment {
   id?: string;
@@ -65,7 +70,9 @@ type ResendEmailResponse = Record<string, unknown> & {
   attachments?: ResendAttachmentMetadata[];
 };
 
-const CHANNEL_MAP: Record<string, { channel: 'AHA' | 'AHA_OOS'; routeHint: string }> = {
+type InboundRoute = { channel: 'AHA' | 'AHA_OOS'; routeHint: string };
+
+const CHANNEL_MAP: Record<string, InboundRoute> = {
   aha: { channel: 'AHA', routeHint: 'aha' },
   ahaoos: { channel: 'AHA_OOS', routeHint: 'ahaoos' }
 };
@@ -673,7 +680,8 @@ function normalizeRouteHint(raw: string): string {
   return raw.toLowerCase().replace(/[^a-z0-9]/g, '');
 }
 
-function extractRouteHint(to: string[]): { channel: 'AHA' | 'AHA_OOS'; routeHint: string } | null {
+function extractRecipientRoutes(to: string[]): InboundRoute[] {
+  const routes: InboundRoute[] = [];
   for (const recipient of to) {
     const emailAddressMatch = recipient.match(/<([^>]+)>/);
     const emailAddress = emailAddressMatch ? emailAddressMatch[1] : recipient;
@@ -708,14 +716,15 @@ function extractRouteHint(to: string[]): { channel: 'AHA' | 'AHA_OOS'; routeHint
       }
       const channelInfo = CHANNEL_MAP[normalized];
       if (channelInfo) {
-        return channelInfo;
+        routes.push(channelInfo);
+        break;
       }
     }
   }
-  return null;
+  return routes;
 }
 
-function extractSubjectRouteHint(subject: string | undefined): { channel: 'AHA' | 'AHA_OOS'; routeHint: string } | null {
+function extractSubjectRouteHint(subject: string | undefined): InboundRoute | null {
   const normalizedSubject = subject?.trim().replace(/\s+/g, ' ').toLowerCase();
   switch (normalizedSubject) {
     case 'add contact':
@@ -800,7 +809,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     return NextResponse.json({ error: 'Original email could not be retrieved. Retry delivery.' }, { status: 503 });
   }
 
-  const channelInfo = extractRouteHint(email.to) ?? extractSubjectRouteHint(email.subject);
+  const recipientRoutes = extractRecipientRoutes(email.to);
+  const channelInfo = recipientRoutes[0] ?? extractSubjectRouteHint(email.subject);
   if (!channelInfo) {
     return NextResponse.json({ status: 'ignored', reason: 'route_hint_unmatched' }, { status: 202 });
   }
@@ -1052,6 +1062,18 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         loanFileNumber: undefined,
         notes: [...referralData.notes, {authorRole:'system', authorName:'Inbound Email Import', content:review}],
       });
+    }
+
+    // Only the delivery that created this referral may start the push. Mixed AHA/OOS
+    // recipients stay manual even when OOS is first in the original To list.
+    if (channelInfo.channel === 'AHA_OOS' && !recipientRoutes.some(route => route?.channel === 'AHA')) {
+      const referralId = referral._id.toString();
+      const logFailure = () => console.error('Unable to complete the automatic OOS handoff to FUB.', { referralId });
+      try {
+        waitUntil(sendNewOosIntakeToFub({ referralId, messageId: email.messageId }).catch(logFailure));
+      } catch {
+        logFailure();
+      }
     }
 
     const summaryFields = [

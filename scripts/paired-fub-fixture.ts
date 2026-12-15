@@ -1,5 +1,5 @@
 /**
- * Real-application fixture for Paired and manual pushes to mock FUB.
+ * Real-application fixture for email intake, Paired and manual pushes to mock FUB.
  * It always creates memory Mongo, verifies the live target, and drives Next.js
  * through a browser. No live Follow Up Boss client exists in this process.
  */
@@ -15,7 +15,9 @@ import { connectMongo } from '../src/lib/mongoose';
 import { VERIFIED_FUB_ACCOUNT_ID, VERIFIED_FUB_DOMAIN } from '../src/lib/intelligence/access-control';
 import type { FubReferralRoute } from '../src/lib/referral-routing';
 import { confirmedHandoff } from '../src/lib/server/fub-confirmed-handoffs';
+import { sendNewOosIntakeToFub } from '../src/lib/server/mock-fub-send';
 import { Agent } from '../src/models/agent';
+import { InboundReferralMessage } from '../src/models/inbound-referral-message';
 import { IntelligenceAccess, IntelligenceAgentLink, IntelligenceLink } from '../src/models/intelligence-link';
 import { LenderMC } from '../src/models/lender';
 import { MockFubPerson, MockFubSendAttempt } from '../src/models/mock-fub';
@@ -161,7 +163,11 @@ async function createReferral(input: {
     loanFileNumber: `PAIR-FUB-${input.suffix}`,
     org: 'AHA',
     ahaBucket: input.bucket ?? 'AHA',
-    inboundEmail: { messageId: `fixture-${input.suffix}`, channel: input.bucket ?? 'AHA' },
+    inboundEmail: {
+      messageId: `fixture-${input.suffix}`,
+      channel: input.bucket ?? 'AHA',
+      routeHint: input.bucket === 'AHA_OOS' ? 'ahaoos' : 'aha',
+    },
     assignedAgent: input.assignedAgentId,
     buySideAgent: input.assignedAgentId,
     lender: input.lenderId,
@@ -169,7 +175,7 @@ async function createReferral(input: {
       { authorName: 'Fixture Admin', authorRole: 'admin', content: 'Call in the morning.' },
       { authorName: 'Fixture Admin', authorRole: 'admin', content: 'Private test note.', hiddenFromAgent: true },
     ],
-    agentSelectionSource: input.selectionSource ?? 'manual',
+    agentSelectionSource: input.selectionSource ?? (input.assignedAgentId ? 'manual' : null),
     status: input.status ?? 'New Lead',
     buyStatus: input.status ?? 'New Lead',
     sellStatus: 'New Lead',
@@ -440,7 +446,11 @@ async function verifyEarlyHandoffs(page: Page, results: ScenarioResult[]) {
   };
 
   for (const [index, choice] of (['AHA_OOS', 'AGIT', 'AHA'] as const).entries()) {
-    const { id } = await createReferral({ suffix: String(1100 + index), name: `Early ${choice}` });
+    const suffix = String(1100 + index);
+    const { id } = await createReferral({ suffix, name: `Early ${choice}` });
+    // AHA-channel customers remain available for manual delivery only at intake.
+    await sendNewOosIntakeToFub({ referralId: id, messageId: `fixture-${suffix}` });
+    expect(await MockFubSendAttempt.countDocuments({ fixtureRunId, referralId: id })).toBe(0);
     const first = await pushFromCard(page, id, choice);
     const initial = await Referral.findById(id).orFail();
     const tags = choice === 'AHA' ? ['AFCLead'] : ['OOS Referral', 'AFCLead'];
@@ -551,8 +561,8 @@ async function verifyEarlyHandoffs(page: Page, results: ScenarioResult[]) {
 
   for (const issue of ['designation', 'owner'] as const) {
     const { id } = await createReferral({ suffix: issue === 'designation' ? '1103' : '1104', name: `Review ${issue}` });
-    const first = await pushFromCard(page, id, issue === 'designation' ? 'AHA_OOS' : 'AHA');
-    const nextAgent = issue === 'designation' ? agit : aha;
+    const first = await pushFromCard(page, id, issue === 'designation' ? 'AGIT' : 'AHA');
+    const nextAgent = issue === 'designation' ? oos : aha;
     if (issue === 'owner') await MockFubPerson.updateOne({ _id: first._id }, { $set: { assignedUserId: 44 } });
     await Referral.updateOne({ _id: id }, { $set: { assignedAgent: nextAgent._id, buySideAgent: nextAgent._id } });
     await page.reload();
@@ -572,6 +582,159 @@ async function verifyEarlyHandoffs(page: Page, results: ScenarioResult[]) {
       detail: `owner=${current.assignedUserId} tags=${current.tags.join(',')}`,
     });
   }
+}
+
+async function createOosIntake(suffix: string, lenderId?: Types.ObjectId) {
+  const messageId = `fixture-${suffix}`;
+  const { id } = await createReferral({ suffix, name: `Imported Customer${suffix}`, bucket: 'AHA_OOS', lenderId });
+  await InboundReferralMessage.create({
+    _id: messageId,
+    referralId: new Types.ObjectId(id),
+    to: ['import+ahaoos@referrio.app'],
+    subject: 'AHA Out of State Agent Needed',
+    text: 'MC: FixtureC\nNotes: Original OOS intake.',
+    fields: [{ label: 'mc', value: 'FixtureC' }],
+  });
+  return { referralId: id, messageId };
+}
+
+async function verifyOosImports(page: Page, results: ScenarioResult[]) {
+  const card = communicationCard(page);
+  const link = card.getByRole('link', { name: 'Open in FUB' });
+  const sent = card.getByRole('button', { name: 'Sent to FUB' });
+  const [consultant, oos, agit, aha] = await Promise.all([
+    LenderMC.findOne({ email: 'consultant@fixture.example' }).orFail(),
+    Agent.findOne({ email: 'oos@fixture.example' }).orFail(),
+    Agent.findOne({ email: 'agit@fixture.example' }).orFail(),
+    Agent.findOne({ email: 'manual-agent@fixture.example' }).orFail(),
+  ]);
+  const initialTags = ['AFCLead', 'FixtureC', 'OOS Referral'];
+  for (const [index, agent] of [oos, agit, aha].entries()) {
+    const route = agent.ahaDesignation;
+    const input = await createOosIntake(String(1200 + index), consultant._id);
+    const id = input.referralId;
+    const identity = { fixtureRunId, referralId: new Types.ObjectId(id) };
+    await sendNewOosIntakeToFub(input);
+    await sendNewOosIntakeToFub(input);
+    const [initial, referral, savedLink] = await Promise.all([
+      MockFubPerson.findOne(identity).orFail(),
+      Referral.findById(id).orFail(),
+      IntelligenceLink.findOne({ referralId: identity.referralId, participantKey: 'borrower' }).orFail(),
+    ]);
+    expect(savedLink.fubPersonId).toBe(initial.personId);
+    expect(savedLink.audit).toHaveLength(1);
+    expect(savedLink.audit[0].initiatedBy).toBe('inbound_email');
+    expect(savedLink.audit[0].actorId).toBeNull();
+    expect(referral.status).toBe('New Lead');
+    expect(referral.assignedAgent).toBeFalsy();
+    expect(referral.buySideAgent).toBeFalsy();
+    expect(initial.assignedUserId).toBe(3);
+    expect(initial.source).toBe('Referrio');
+    expect(initial.assignedLenderId).toBe(6);
+    expect([...initial.tags].sort()).toEqual(initialTags);
+    expect(initial.fields.customMCEmail).toBe(consultant.email);
+    expect(Object.keys(initial.fields).some(key => key.startsWith('customOOS'))).toBe(false);
+    expect(initial.notes).toHaveLength(3);
+    expect(initial.notes[0].body).toContain('Original OOS intake.');
+    expect(initial.automationEnrollments).toHaveLength(0);
+    await page.goto(`${baseUrl}/referrals/${id}`);
+    const href = `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${initial.personId}`;
+    await expect(link).toHaveAttribute('href', href);
+    await expect(sent).toBeDisabled();
+    await expect(card).toContainText(/waiting for OOS agent/iu);
+
+    // Simulate tags edited in FUB after intake, including an unrelated tag to preserve.
+    await MockFubPerson.updateOne(identity, { $set: { tags: ['Existing'] } });
+    await Referral.updateOne({ _id: id }, { $set: {
+      assignedAgent: agent._id, buySideAgent: agent._id, agentSelectionSource: 'manual',
+    } });
+    await page.reload();
+    await expect(link).toHaveAttribute('href', href);
+    const [paired] = await Promise.all([
+      page.waitForResponse(response => response.url().endsWith(`/api/referrals/${id}/status`) && response.request().method() === 'POST'),
+      moveToPaired(page),
+    ]);
+    expect(paired.status()).toBe(200);
+    const body = await paired.json();
+    expect(body.status).toBe('Paired');
+    expect(body.pairedHandoff.sent).toBe(route !== 'AHA');
+    await expect(page.getByRole('button', { name: 'Paired (current stage)' })).toBeVisible();
+    await page.reload();
+    await expect(link).toHaveAttribute('href', href);
+    const [final, count, attempt] = await Promise.all([
+      MockFubPerson.findOne({ ...identity, personId: initial.personId }).orFail(),
+      MockFubPerson.countDocuments(identity),
+      MockFubSendAttempt.findOne(identity).orFail(),
+    ]);
+    expect(count).toBe(1);
+    expect(attempt.initiatedBy).toBe('inbound_email');
+    expect(attempt.actorId).toBeNull();
+    expect(attempt.steps.every((step: { attempts: number }) => step.attempts === 1)).toBe(true);
+    expect(final.assignedUserId).toBe(3);
+    expect(final.source).toBe('Referrio');
+    expect(final.notes.map((note: { key: string }) => note.key)).toEqual(initial.notes.map((note: { key: string }) => note.key));
+    expect(final.automationEnrollments).toHaveLength(0);
+    if (route === 'AHA') {
+      await expect(card).toContainText(/manual review/iu);
+      await expect(card.getByRole('button', { name: 'Update FUB' })).toBeDisabled();
+      expect(final.tags).toEqual(['Existing']);
+      expect(final.fields).toEqual(initial.fields);
+      expect(final.operationKeys).toEqual(initial.operationKeys);
+    } else {
+      await expect(sent).toBeDisabled();
+      if (route === 'AGIT') await expect(card).toContainText('AGIT');
+      expect([...final.tags].sort()).toEqual([...initialTags, 'Existing', ...(route === 'AGIT' ? ['AGIT'] : [])].sort());
+      expect(final.fields).toMatchObject({
+        ...initial.fields,
+        customOOSFirst: route === 'AGIT' ? 'AGIT' : 'Out',
+        customOOSLast: route === 'AGIT' ? 'Agent' : 'of State Agent',
+        customOOSEmail: agent.email,
+        customOOSPhone: agent.phone,
+      });
+    }
+    results.push({
+      id: `oos-import-${route.toLowerCase()}`,
+      title: `Automatic OOS intake then ${route} pairing on the same FUB customer`,
+      ok: true,
+      detail: `owner=${final.assignedUserId} tags=${final.tags.join(',')} review=${route === 'AHA'}`,
+    });
+  }
+
+  // Inject a failure in the intake worker only. The app can then retry the interrupted step.
+  const interrupted = await createOosIntake('1203');
+  const previous = process.env.FUB_MOCK_SCENARIOS;
+  process.env.FUB_MOCK_SCENARIOS = JSON.stringify({
+    [interrupted.referralId]: { operation: 'populate_fields', mode: 'definitive_once' },
+  });
+  try {
+    await sendNewOosIntakeToFub(interrupted);
+  } finally {
+    if (previous === undefined) delete process.env.FUB_MOCK_SCENARIOS;
+    else process.env.FUB_MOCK_SCENARIOS = previous;
+  }
+  const identity = { fixtureRunId, referralId: new Types.ObjectId(interrupted.referralId) };
+  const partial = await MockFubSendAttempt.findOne(identity).orFail();
+  expect(partial.status).toBe('partial_failure');
+  await page.goto(`${baseUrl}/referrals/${interrupted.referralId}`);
+  await expect(link).toHaveAttribute('href', `https://${VERIFIED_FUB_DOMAIN}.followupboss.com/2/people/view/${partial.personId}`);
+  await card.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect(sent).toBeDisabled();
+  const [recovered, customer] = await Promise.all([
+    MockFubSendAttempt.findOne(identity).orFail(),
+    MockFubPerson.findOne({ ...identity, personId: partial.personId }).orFail(),
+  ]);
+  expect(recovered.status).toBe('success');
+  expect(recovered.steps.map((step: { attempts: number }) => step.attempts)).toEqual([1, 1, 2, 1]);
+  expect(customer.assignedUserId).toBe(3);
+  expect([...customer.tags].sort()).toEqual(initialTags);
+  expect(customer.notes).toHaveLength(2);
+  expect(customer.notes[0].body).toContain('Original OOS intake.');
+  results.push({
+    id: 'oos-import-retry',
+    title: 'Retry from Customer Communication finishes an interrupted OOS import without a new customer or agent',
+    ok: true,
+    detail: `owner=${customer.assignedUserId} tags=${customer.tags.join(',')} notes=${customer.notes.length}`,
+  });
 }
 
 async function runBrowserFlow(
@@ -786,6 +949,7 @@ async function runBrowserFlow(
   });
 
   await verifyEarlyHandoffs(page, results);
+  await verifyOosImports(page, results);
 
   const unauthenticated = await browser.newContext();
   const unauthenticatedResponse = await unauthenticated.request.get(

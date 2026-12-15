@@ -32,7 +32,7 @@ async function closedDeal(agentId: Types.ObjectId, payment: Record<string, unkno
   const referralId = new Types.ObjectId();
   await Referral.collection.insertOne({
     _id: referralId, createdAt: new Date('2020-01-01T00:00:00Z'), clientType: 'Buyer', status: 'Closed',
-    assignedAgent: agentId, lookingInZip: '99999', ...referral,
+    borrower: { email: `${referralId}@example.test` }, assignedAgent: agentId, lookingInZip: '99999', ...referral,
   });
   await Payment.collection.insertOne({ referralId, agentId, side: 'buy', status: 'paid', propertyPostalCode: '80107', ...payment });
 }

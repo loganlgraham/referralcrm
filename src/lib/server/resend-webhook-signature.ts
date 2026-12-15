@@ -84,7 +84,8 @@ export function parseSignatureHeader(
   }
 
   const signatureOnly = sanitizeSignatureComponent(header);
-  if (!signatureOnly) {
+  // A timestamp without a v1 value is not a standalone signature.
+  if (!signatureOnly || /^t\s*=/.test(signatureOnly)) {
     return null;
   }
 

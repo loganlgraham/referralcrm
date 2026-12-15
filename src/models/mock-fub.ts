@@ -50,7 +50,21 @@ const mockFubSendAttemptSchema = new Schema(
     fixtureRunId: { type: String, required: true },
     referralId: { type: Schema.Types.ObjectId, ref: 'Referral', required: true },
     approvalKey: { type: String, required: true },
-    actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    initiatedBy: { type: String, enum: ['inbound_email', 'admin'], default: 'admin' },
+    actorId: {
+      type: Schema.Types.ObjectId, ref: 'User',
+      required(this: { initiatedBy?: string; earlyRoute?: string }): boolean {
+        return this.initiatedBy !== 'inbound_email' || this.earlyRoute !== 'AHA_OOS';
+      },
+    },
+    // If an admin pairs while the import is writing, complete that request after the link is saved.
+    pairedRequest: {
+      type: new Schema({
+        actorId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+        agentId: { type: Schema.Types.ObjectId, ref: 'Agent', required: true },
+      }, { _id: false }),
+    },
+    intakeFinishedAt: { type: Date },
     customerName: { type: String, required: true },
     route: { type: String, enum: ['AHA', 'AHA_OOS', 'AGIT'] },
     earlyRoute: { type: String, enum: ['AHA', 'AHA_OOS', 'AGIT'] },
@@ -139,6 +153,7 @@ export type FubContactUpdateState = {
   actorId: string;
   fields?: FubContactCustomFields;
   agentId?: string;
+  agentRoute?: FubReferralRoute;
   consultantId?: string;
   noteSent?: boolean;
   transfer?: { userId: number; beganAt: Date; at: Date };
@@ -151,7 +166,9 @@ export type MockFubSendAttemptRecord = {
   fixtureRunId: string;
   referralId: Types.ObjectId;
   approvalKey: string;
-  actorId: Types.ObjectId;
+  initiatedBy?: 'inbound_email' | 'admin';
+  intakeFinishedAt?: Date;
+  actorId: Types.ObjectId | null;
   customerName: string;
   route?: FubReferralRoute;
   earlyRoute?: FubReferralRoute;

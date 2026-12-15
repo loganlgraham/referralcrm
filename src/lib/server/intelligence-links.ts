@@ -23,7 +23,10 @@ export async function readCustomerLink(input: {
     referralId: input.referralId,
     participantKey: input.participantKey,
     fubPersonId: doc.fubPersonId,
-    audit: (doc.audit ?? []).map((entry) => ({ ...entry, actorId: String(entry.actorId), at: new Date(entry.at).toISOString() })),
+    audit: (doc.audit ?? []).map((entry) => {
+      const at = new Date(entry.at).toISOString();
+      return entry.actorId === null ? { ...entry, at } : { ...entry, actorId: String(entry.actorId), at };
+    }),
   };
 }
 
@@ -55,7 +58,7 @@ export async function writeCustomerLink(input: {
       participantKey: result.link.participantKey,
     },
     {
-      $set: { fubPersonId: result.link.fubPersonId, audit: result.link.audit.map((entry) => ({ ...entry, at: new Date(entry.at), actorId: new Types.ObjectId(entry.actorId) })) },
+      $set: { fubPersonId: result.link.fubPersonId, audit: result.link.audit.map((entry) => ({ ...entry, at: new Date(entry.at), actorId: entry.actorId === null ? null : new Types.ObjectId(entry.actorId) })) },
     },
     { upsert: true, new: true },
   );

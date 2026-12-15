@@ -19,7 +19,7 @@ const config: Config = {
   },
   transformIgnorePatterns: ['/node_modules/(?!@auth/mongodb-adapter/)'],
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
-  testPathIgnorePatterns: ['/node_modules/', '<rootDir>/e2e/', '/tests/e2e/', '/tests/unit/google-geocoding.test.ts', '/tests/unit/inbound-email-signature.test.ts', '/tests/api/']
+  testPathIgnorePatterns: ['/node_modules/', '<rootDir>/e2e/', '/tests/e2e/', '/tests/unit/google-geocoding.test.ts', '/tests/api/']
 };
 
 export default config;

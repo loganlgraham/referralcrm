@@ -70,6 +70,28 @@ it.each(['AGIT', 'AHA_OOS'] as const)('requires a verified Referrio source when 
   await expect(createLiveFubClient(3).resolveCustomer(input)).resolves.toMatchObject({ source: 'Referrio' });
 });
 
+it.each(['AHA_OOS', 'AGIT'] as const)('checks the complete tag set returned by a %s pairing after OOS intake', async route => {
+  const input = { personId: 34, expectedOwnerId: 3, operationKey: 'pair', intakeRoute: 'AHA_OOS' as const,
+    route, mcTag: 'JasonCr', customFields: { customOOSFirst: 'Robin' } };
+  const tags = ['OOS Referral', 'AFCLead', 'JasonCr', ...(route === 'AGIT' ? ['AGIT'] : [])];
+  const result = { personId: 34, assignedUserId: 3, customFields: input.customFields };
+  const client = createLiveFubClient(3);
+  for (const missing of tags) {
+    global.fetch = jest.fn(async () => Response.json({ ...result, tags: tags.filter(tag => tag !== missing) }));
+    await expect(client.updateContact!(input)).rejects.toMatchObject({ code: 'update_unconfirmed' });
+  }
+  global.fetch = jest.fn(async () => Response.json({ ...result, tags: ['Other', ...tags] }));
+  await expect(client.updateContact!(input)).resolves.toBeUndefined();
+  expect(JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body)).toMatchObject({ operation: 'update_contact', input });
+});
+
+it.each([null, { referralId: 'another' }])('refuses a missing or mismatched archive for an automatic handoff', async archived => {
+  global.fetch = jest.fn();
+  (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: async () => archived });
+  await expect(readIntakeForHandoff('email', 'referral')).rejects.toThrow(/does not match/);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
 it('spaces confirmed live notes apart to avoid same-second ordering ties', async () => {
   jest.spyOn(Date, 'now').mockReturnValue(10_000);
   global.fetch = jest.fn(async () => Response.json({ created: true }));

@@ -4,8 +4,10 @@ import { Types } from 'mongoose';
 import { createMockFubSteps } from '@/lib/fub/mock-fub-journal';
 import type { MockFubApprovalInput } from '@/lib/fub/mock-fub-orchestrator';
 import { FUB_NEW_LEAD_AUDIT_PLAYBOOK } from '@/lib/fub/automations';
+import { readCustomerLink, writeCustomerLink } from '@/lib/server/intelligence-links';
 import { createMongooseMockFubAttemptRepository, createMongooseMockFubPersonRepository } from '@/lib/server/mock-fub-store';
-import { MockFubPerson, MockFubSendAttempt } from '@/models/mock-fub';
+import { IntelligenceAgentLink, IntelligenceLink } from '@/models/intelligence-link';
+import { FubSendAttempt, MockFubPerson, MockFubSendAttempt } from '@/models/mock-fub';
 
 jest.mock('@/lib/server/fixture-safety', () => ({ canUseMockFubFixture: () => true }));
 jest.mock('@/lib/server/live-fub-handoff', () => ({ liveFubEnabled: () => false }));
@@ -22,6 +24,101 @@ function leanResult(value: unknown) {
 }
 
 afterEach(() => jest.restoreAllMocks());
+
+describe('automatic OOS email audit', () => {
+  const adminId = 'bbbbbbbbbbbbbbbbbbbbbbbb';
+  const auto: MockFubApprovalInput = {
+    ...approval, actorId: null, selectedAgentId: null, selectedAgentName: '',
+    route: 'AHA_OOS', earlyRoute: 'AHA_OOS', fubUserId: 3,
+  };
+  const identity = {
+    organization: 'AHA' as const, fubAccountId: 'fixture', referralId: approval.referralId, participantKey: 'borrower',
+  };
+  const systemEntry = {
+    action: 'link', initiatedBy: 'inbound_email', actorId: null, at: new Date('2026-12-15T15:00:00Z'),
+    previousPersonId: null, nextPersonId: 501,
+  };
+
+  it('keeps the original system actor when an admin resumes an automatic attempt', async () => {
+    const find = jest.spyOn(MockFubSendAttempt, 'findOne').mockReturnValue(leanResult(null));
+    const create = jest.spyOn(MockFubSendAttempt, 'create').mockImplementation(async (input: unknown) => {
+      const doc = new MockFubSendAttempt(input);
+      await doc.validate();
+      return doc;
+    });
+    const repository = createMongooseMockFubAttemptRepository();
+    const created = await repository.getOrCreate(auto);
+    expect(created).toMatchObject({ initiatedBy: 'inbound_email', actorId: null, selectedAgentId: null });
+    expect(new FubSendAttempt(created).validateSync()).toBeUndefined();
+
+    find.mockReturnValue(leanResult({ ...created, status: 'partial_failure' }));
+    const retry = await repository.getOrCreate({ ...auto, actorId: adminId });
+    expect(retry).toMatchObject({ _id: created._id, initiatedBy: 'inbound_email', actorId: null });
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { initiatedBy: 'admin', earlyRoute: 'AHA_OOS' },
+    { initiatedBy: undefined, earlyRoute: 'AHA_OOS' },
+    { initiatedBy: 'inbound_email', earlyRoute: 'AHA' },
+    { initiatedBy: 'inbound_email', earlyRoute: 'AGIT' },
+  ])('requires an actor for $initiatedBy / $earlyRoute', ({ initiatedBy, earlyRoute }) => {
+    const doc = new FubSendAttempt({
+      ...auto, customerName: auto.customer.name, approvedAt: new Date(), initiatedBy, earlyRoute, route: earlyRoute,
+    });
+    expect(doc.validateSync()?.errors.actorId).toBeDefined();
+  });
+
+  it('preserves the system link and records the correcting admin on the next entry', async () => {
+    const existing = new IntelligenceLink({ ...identity, fubPersonId: 501, audit: [systemEntry] });
+    expect(existing.validateSync()).toBeUndefined();
+    const find = jest.spyOn(IntelligenceLink, 'findOne').mockReturnValue(leanResult(existing.toObject()));
+    const update = jest.spyOn(IntelligenceLink, 'findOneAndUpdate').mockResolvedValue(null);
+    const at = '2026-12-15T16:00:00.000Z';
+    const result = await writeCustomerLink({ ...identity, actorId: adminId, personId: 502, at });
+    expect(result).toMatchObject({ ok: true, link: { fubPersonId: 502 } });
+    const saved = update.mock.calls[0][1].$set;
+    expect(saved.audit).toEqual([
+      systemEntry,
+      { action: 'correct', actorId: new Types.ObjectId(adminId), at: new Date(at), previousPersonId: 501, nextPersonId: 502 },
+    ]);
+    const corrected = new IntelligenceLink({ ...identity, ...saved });
+    expect(corrected.validateSync()).toBeUndefined();
+    find.mockReturnValue(leanResult(corrected.toObject()));
+    const read = await readCustomerLink(identity);
+    expect(read?.audit).toEqual([
+      { ...systemEntry, at: systemEntry.at.toISOString() },
+      { action: 'correct', actorId: adminId, at, previousPersonId: 501, nextPersonId: 502 },
+    ]);
+  });
+
+  it('rejects an unauthored manual correction to a system-created link', async () => {
+    const existing = new IntelligenceLink({ ...identity, fubPersonId: 501, audit: [systemEntry] });
+    jest.spyOn(IntelligenceLink, 'findOne').mockReturnValue(leanResult(existing.toObject()));
+    const update = jest.spyOn(IntelligenceLink, 'findOneAndUpdate').mockResolvedValue(null);
+    await expect(writeCustomerLink({ ...identity, actorId: '', personId: 502, at: new Date().toISOString() }))
+      .resolves.toEqual({ ok: false, reason: 'actor' });
+    expect(update).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { initiatedBy: undefined, action: 'link' },
+    { initiatedBy: 'admin', action: 'link' },
+    { initiatedBy: 'inbound_email', action: 'correct' },
+    { initiatedBy: 'inbound_email', action: 'unlink' },
+  ])('requires a customer link actor for $initiatedBy / $action', (entry) => {
+    const doc = new IntelligenceLink({ ...identity, audit: [{ ...systemEntry, ...entry }] });
+    expect(doc.validateSync()?.errors['audit.0.actorId']).toBeDefined();
+  });
+
+  it('never allows an inbound email to create an agent mapping without an actor', () => {
+    const doc = new IntelligenceAgentLink({
+      organization: identity.organization, fubAccountId: identity.fubAccountId, agentId: approval.selectedAgentId,
+      fubUserId: 71, audit: [systemEntry],
+    });
+    expect(doc.validateSync()?.errors['audit.0.actorId']).toBeDefined();
+  });
+});
 
 it('preserves a completed legacy journal when new handoffs request the audit playbook', async () => {
   const legacy = {

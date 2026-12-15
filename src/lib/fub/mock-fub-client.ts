@@ -1,5 +1,5 @@
 import { MockFubOperationError, type MockFubClient } from '@/lib/fub/mock-fub-orchestrator';
-import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
+import { KRISTEN_FUB_BROKER_ID, fubAssignmentTags, type MockFubNoteInput } from '@/lib/fub/fub-send-policy';
 import { FUB_NEW_LEAD_AUDIT_PLAYBOOK, type FubEnrollment } from '@/lib/fub/automations';
 import { isFubContactCustomField, type FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 
@@ -84,13 +84,17 @@ export function createMockFubClient(input: {
     async updateContact(operation) {
       const person = await requiredPerson(input.repository, input.fixtureRunId, operation.personId);
       if (hasOperation(person, operation.operationKey)) return;
-      if (person.assignedUserId !== operation.expectedOwnerId ||
+      if ((operation.intakeRoute && (operation.route === 'AHA' || operation.expectedOwnerId !== KRISTEN_FUB_BROKER_ID || operation.transferToUserId)) ||
+          person.assignedUserId !== operation.expectedOwnerId ||
           Object.entries({ ...operation.confirmedFields, ...operation.customFields }).some(([key, value]) => person.fields[key]?.trim() && person.fields[key] !== value)) {
         throw new MockFubOperationError('definitive', 'conflict', 'Check the existing contact details and owner in FUB before continuing.', 409);
       }
       await notify(input.behavior, 'update_contact', 'before', operation.operationKey);
       if (operation.transferToUserId) person.assignedUserId = operation.transferToUserId;
-      if (operation.route === 'AGIT') person.tags = Array.from(new Set([...(person.tags ?? []), 'AGIT']));
+      const tags = operation.intakeRoute
+        ? [...fubAssignmentTags(operation.route), ...(operation.mcTag ? [operation.mcTag] : [])]
+        : operation.route === 'AGIT' ? ['AGIT'] : [];
+      if (tags.length) person.tags = Array.from(new Set([...(person.tags ?? []), ...tags]));
       Object.assign(person.fields, operation.customFields);
       person.operationKeys.push(operation.operationKey);
       await input.repository.save(person, operation.customFields);

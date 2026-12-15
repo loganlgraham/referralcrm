@@ -16,7 +16,7 @@ export type MockFubApprovalInput = {
   fixtureRunId: string;
   referralId: string;
   approvalKey: string;
-  actorId: string;
+  actorId: string | null;
   customer: {
     firstName: string;
     lastName: string;
@@ -48,6 +48,8 @@ export type MockFubApprovalInput = {
 export type FubContactUpdate = {
   personId: number;
   expectedOwnerId: number;
+  intakeRoute?: 'AHA_OOS';
+  mcTag?: string;
   route: FubReferralRoute;
   customFields: FubContactCustomFields;
   confirmedFields?: FubContactCustomFields;

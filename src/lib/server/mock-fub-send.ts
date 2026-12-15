@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { resolveMortgageConsultant } from '@/lib/server/fub-mortgage-consultants';
 import { buildFubContactCustomFields, type FubContactCustomFields } from '@/lib/fub/contact-custom-fields';
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
-import { applyContactUpdate, consultantNote, handoffStage, planContactUpdate, type SendReceipt } from '@/lib/server/fub-contact-update';
+import { applyContactUpdate, consultantNote, handoffStage, OOS_TO_AHA_REVIEW, planContactUpdate, type SendReceipt } from '@/lib/server/fub-contact-update';
 import { EMPTY_NOTES, buildReferralNotesSummary, summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
 import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
 import { extractFubMcTag } from '@/lib/fub/mc-tag';
@@ -55,6 +55,7 @@ import { User } from '@/models/user';
 export type MockFubMappingState = 'ready' | 'missing' | 'ambiguous';
 
 export type MockFubApprovalPreview = {
+  intakeInProgress?: boolean;
   needsDesignation?: boolean;
   designation?: FubReferralRoute;
   updates?: string[];
@@ -186,7 +187,10 @@ async function loadHandoffContext(
     return serviceError(403, 'not_admin', 'Only an active admin can approve this send.');
   }
 
-  const live = liveFubEnabled();
+  return readHandoffData(referralId, liveFubEnabled());
+}
+
+async function readHandoffData(referralId: string, live: boolean): Promise<HandoffContext | MockFubServiceError> {
   const id = new Types.ObjectId(referralId);
   const [referral, customerLink, attempt] = await Promise.all([
     Referral.findById(referralId)
@@ -202,7 +206,7 @@ async function loadHandoffContext(
     (live ? FubSendAttempt : MockFubSendAttempt).findOne({
       fixtureRunId: live ? 'aha-production' : process.env.FUB_FIXTURE_RUN_ID,
       referralId: id,
-    }).select('status approvalKey selectedAgentId selectedAgentName selectionSource fubUserId personId steps route earlyRoute contactUpdate consultantId')
+    }).select('status approvalKey selectedAgentId selectedAgentName selectionSource fubUserId personId steps route earlyRoute contactUpdate consultantId initiatedBy intakeFinishedAt completedAt')
       .lean<HandoffContext['attempt']>(),
   ]);
   if (!referral || referral.deletedAt) {
@@ -272,7 +276,12 @@ async function prepareApproval(
 ): Promise<LoadedApproval | MockFubServiceError> {
   const currentAgent = routingAgent(referral);
   const earlyRoute = attempt?.earlyRoute ?? designation;
-  if ((designation && (currentAgent || attempt)) || (earlyRoute && currentAgent && fubReferralRoute(referral) !== earlyRoute)) {
+  const assignedRoute = fubReferralRoute(referral);
+  if (earlyRoute === 'AHA_OOS' && assignedRoute === 'AHA') {
+    return serviceError(409, 'approval_changed', OOS_TO_AHA_REVIEW);
+  }
+  const compatible = assignedRoute === earlyRoute || (earlyRoute === 'AHA_OOS' && assignedRoute === 'AGIT');
+  if ((designation && (currentAgent || attempt)) || (earlyRoute && currentAgent && !compatible)) {
     return serviceError(409, 'approval_changed', 'The assignment changed. Review the referral before sending.');
   }
   // An interrupted early send must finish under its original designation and owner.
@@ -411,6 +420,16 @@ export async function readMockFubApprovalPreview(input: {
   const context = await loadHandoffContext(input.referralId, input.actorId);
   if ('ok' in context) return context;
   const { attempt, customerLink, referral } = context;
+  // The send journal may finish just before its customer link is written.
+  const recentlyCompleted = attempt?.completedAt && Date.now() - new Date(attempt.completedAt).getTime() < 60_000;
+  const intakeInProgress = attempt?.initiatedBy === 'inbound_email' && !attempt.intakeFinishedAt &&
+    (attempt.status === 'running' || attempt.status === 'pending' || (recentlyCompleted && attempt.status === 'success' && !customerLink));
+  if (intakeInProgress && attempt?.status === 'success' && fubReferralRoute(referral) !== 'AHA') {
+    return { ok: true, preview: {
+      ...designationPreview(context), needsDesignation: false, intakeInProgress: true,
+      approvalKey: attempt.approvalKey, attemptStatus: 'running', designation: 'AHA_OOS',
+    } };
+  }
   // A completed send is a receipt, even if the agent has since been removed
   // or the FUB directory is down. The customer link can be corrected separately.
   if (attempt?.status === 'success') {
@@ -422,6 +441,12 @@ export async function readMockFubApprovalPreview(input: {
       selectionSource: attempt.selectionSource,
       mappingState: 'ready',
       existingPersonId: customerLink?.fubPersonId ?? null,
+    } };
+  }
+  if (attempt?.earlyRoute === 'AHA_OOS' && fubReferralRoute(referral) === 'AHA') {
+    return { ok: true, preview: {
+      ...designationPreview(context), needsDesignation: false, attemptStatus: attempt.status,
+      approvalKey: attempt.approvalKey, designation: 'AHA_OOS', review: OOS_TO_AHA_REVIEW,
     } };
   }
   if (!attempt && !routingAgent(referral)) return { ok: true, preview: designationPreview(context) };
@@ -440,6 +465,7 @@ export async function readMockFubApprovalPreview(input: {
     attemptStatus = reconciled?.status ?? attemptStatus;
   }
   preview.attemptStatus = attemptStatus;
+  if (intakeInProgress && attemptStatus !== 'ambiguous') preview.intakeInProgress = true;
   if ((attemptStatus === 'partial_failure' || attemptStatus === 'pending') && attempt?.approvalKey &&
       loaded.mappingState === 'ready' && !matchesApproval(loaded, attempt.approvalKey, attempt.personId)) {
     return serviceError(409, 'approval_changed', 'The customer, agent or designation changed during this send. Review the FUB record before continuing.');
@@ -561,6 +587,71 @@ export async function approveMockFubSend(input: {
   const loaded = await prepareApproval(context, input.designation);
   if ('ok' in loaded) return loaded;
   const approvalKey = input.designation ? approvalFingerprint(loaded) : input.approvalKey;
+  const send = await sendInitialHandoff(context, loaded, approvalKey, input.actorId);
+  if (send.ok && send.result.status === 'success' && attempt?.earlyRoute === 'AHA_OOS' && currentAgentId) {
+    // A manual retry can finish an interruption after the agent was assigned.
+    return (await addAgentAfterIntake(input)) ?? send;
+  }
+  return send;
+}
+
+async function addAgentAfterIntake(input: { referralId: string; actorId: string; expectedAgentId?: string }) {
+  const next = await readMockFubApprovalPreview(input);
+  if (!next.ok) return next;
+  if (next.preview.review) return serviceError(409, 'approval_changed', next.preview.review);
+  if (next.preview.attemptStatus !== 'success' || !next.preview.updates?.length) return null;
+  return approveMockFubSend({ ...input, approvalKey: next.preview.approvalKey });
+}
+
+/** Internal entry point for the verified email webhook. Never impersonate an admin. */
+export async function sendNewOosIntakeToFub(input: { referralId: string; messageId: string }): Promise<void> {
+  const live = liveFubEnabled();
+  if ((!live && !canUseMockFubFixture()) || !Types.ObjectId.isValid(input.referralId) || !input.messageId) return;
+  const context = await readHandoffData(input.referralId, live);
+  if ('ok' in context || context.attempt || context.customerLink) return;
+
+  const { referral } = context;
+  if (referral.org !== 'AHA' || referral.origin === 'agent' || referral.inboundEmail?.channel !== 'AHA_OOS' ||
+      referral.inboundEmail.messageId !== input.messageId || handoffStage(referral) !== 'New Lead' || routingAgent(referral)) return;
+  const loaded = await prepareApproval(context, 'AHA_OOS');
+  if ('ok' in loaded) return; // Missing contact information can be corrected on the referral.
+
+  let send = await sendInitialHandoff(context, loaded, approvalFingerprint(loaded), null);
+  if (send.ok && ['success', 'partial_failure', 'ambiguous'].includes(send.result.status)) {
+    // Atomically close the window for Paired requests. A later Paired action
+    // sees the saved link and runs the normal update instead.
+    const prior = await (live ? FubSendAttempt : MockFubSendAttempt).findOneAndUpdate({
+      referralId: new Types.ObjectId(input.referralId), fixtureRunId: live ? 'aha-production' : process.env.FUB_FIXTURE_RUN_ID,
+      initiatedBy: 'inbound_email', status: send.result.status, intakeFinishedAt: null,
+    }, { $set: { intakeFinishedAt: new Date() }, $unset: { pairedRequest: 1 } }, { new: false })
+      .select('pairedRequest').lean<{ pairedRequest?: { actorId: Types.ObjectId; agentId: Types.ObjectId } } | null>();
+    if (send.result.status === 'success' && prior?.pairedRequest) {
+      send = (await addAgentAfterIntake({
+        referralId: input.referralId, actorId: String(prior.pairedRequest.actorId),
+        expectedAgentId: String(prior.pairedRequest.agentId),
+      })) ?? send;
+    }
+  }
+  if (!send.ok || send.result.status !== 'success') {
+    console.warn('Automatic OOS handoff needs attention.', {
+      referralId: input.referralId, status: send.ok ? send.result.status : send.code,
+    });
+  }
+}
+
+async function sendInitialHandoff(
+  context: HandoffContext,
+  loaded: LoadedApproval,
+  approvalKey: string,
+  actorId: string | null,
+): Promise<MockFubApprovalServiceResult> {
+  const { referral } = context;
+  const live = liveFubEnabled();
+  const automatic = actorId === null || context.attempt?.initiatedBy === 'inbound_email';
+  if (automatic && (loaded.earlyRoute !== 'AHA_OOS' || loaded.fubUserId !== KRISTEN_FUB_BROKER_ID ||
+      loaded.selectedAgentId || loaded.startAuditPlaybook || !loaded.inboundMessageId)) {
+    return serviceError(409, 'approval_changed', 'Review this OOS referral before sending.');
+  }
   if (loaded.mappingState === 'ambiguous') {
     return serviceError(
       409,
@@ -601,24 +692,34 @@ export async function approveMockFubSend(input: {
   let intakePromise: ReturnType<typeof readIntakeForHandoff> | undefined;
   let summaryPromise: ReturnType<typeof summarizeFubReferralNotes> | undefined;
   const originalIntake = () => {
-    if (!live || !loaded.inboundMessageId) return null;
-    intakePromise ??= readIntakeForHandoff(loaded.inboundMessageId).catch(() => {
+    if (!loaded.inboundMessageId || (!live && !automatic)) return null;
+    intakePromise ??= (automatic
+      ? readIntakeForHandoff(loaded.inboundMessageId, loaded.referralId)
+      : readIntakeForHandoff(loaded.inboundMessageId)).catch(() => {
       throw new MockFubOperationError('definitive', 'intake_unavailable', 'The original intake email could not be retrieved. Retry after it is available.', 503);
     });
     return intakePromise;
   };
   const client = {
     ...baseClient,
+    async resolveCustomer(operation: Parameters<typeof baseClient.resolveCustomer>[0]) {
+      // A new automatic send must prove that the saved email belongs to this referral
+      // before the first external write. Later steps reuse the same archived copy.
+      if (automatic) await originalIntake();
+      return baseClient.resolveCustomer(operation);
+    },
     populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
-      const intake = Object.keys(operation.fields).length ? await originalIntake() : null;
+      const intake = automatic || Object.keys(operation.fields).length ? await originalIntake() : null;
       const mcTag = intake ? extractFubMcTag(intake.fields) : null;
-      return baseClient.populateFields({
+      const populated = await baseClient.populateFields({
         ...operation,
         fields: intake ? { ...intake.fields, ...operation.fields } : operation.fields,
         ...(mcTag ? { tags: Array.from(new Set([...(operation.tags ?? []), mcTag])) } : {}),
       });
+      // Only the verified intake acronym may be restored on a later pairing.
+      return mcTag ? { ...populated, mcTag } : populated;
     },
-    startAuditPlaybook: auditStarter(baseClient, live, input.referralId, input.actorId, loaded.selectedAgentId),
+    startAuditPlaybook: actorId === null ? undefined : auditStarter(baseClient, live, loaded.referralId, actorId, loaded.selectedAgentId),
     addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
       if (live && operation.note.key === loaded.referralNotesSummary.key) {
         const clientName = [loaded.intakeFields.firstName, loaded.intakeFields.lastName]
@@ -640,11 +741,11 @@ export async function approveMockFubSend(input: {
         route: loaded.route,
         earlyRoute: loaded.earlyRoute,
         consultantId: referral.lender?._id?.toString(),
-        actorId: input.actorId,
+        actorId,
         customer: { ...loaded.customer, firstName: loaded.customer.firstName || loaded.intakeFields.firstName || '', lastName: loaded.customer.lastName || loaded.intakeFields.lastName || '' },
         selectedAgentId: loaded.selectedAgentId,
         selectedAgentName: loaded.selectedAgentName,
-        selectionSource: loaded.selectionSource,
+        selectionSource: automatic ? 'auto' : loaded.selectionSource,
         fubUserId: loaded.fubUserId,
         tags: loaded.tags,
         startAuditPlaybook: loaded.startAuditPlaybook,
@@ -682,7 +783,9 @@ export async function approveMockFubSend(input: {
         fubPersonId: result.personId,
         audit: [
           {
-            actorId: new Types.ObjectId(input.actorId),
+            ...(actorId === null
+              ? { actorId: null, initiatedBy: 'inbound_email' }
+              : { actorId: new Types.ObjectId(actorId) }),
             at: new Date(),
             action: 'link',
             previousPersonId: null,
@@ -717,7 +820,18 @@ export async function sendOnPair(referralId: string, session: Session, expectedA
       return { sent: false, message: 'Paired saved. An administrator with Follow Up Boss access can send this referral.' };
     }
     const input = { referralId, actorId: viewer.userId };
-    const preview = await readMockFubApprovalPreview(input);
+    let preview = await readMockFubApprovalPreview(input);
+    if (preview.ok && preview.preview.intakeInProgress && expectedAgentId && !preview.preview.review) {
+      const queued = await (live ? FubSendAttempt : MockFubSendAttempt).updateOne({
+        referralId: new Types.ObjectId(referralId), fixtureRunId: live ? 'aha-production' : process.env.FUB_FIXTURE_RUN_ID,
+        initiatedBy: 'inbound_email', earlyRoute: 'AHA_OOS', intakeFinishedAt: null,
+        approvalKey: preview.preview.approvalKey, status: { $in: ['pending', 'running', 'success'] },
+      }, { $set: { pairedRequest: { actorId: viewer.userId, agentId: expectedAgentId } } });
+      if (queued.matchedCount) {
+        return { sent: false, message: 'Paired saved. The agent update is queued behind the current FUB import.' };
+      }
+      preview = await readMockFubApprovalPreview(input);
+    }
     if (!preview.ok) return { sent: false, message: 'Paired saved. ' + preview.message };
     if ((!live || !expectedAgentId) && !preview.preview.attemptStatus) return null;
     if (preview.preview.review) return { sent: false, message: 'Paired saved. ' + preview.preview.review };
