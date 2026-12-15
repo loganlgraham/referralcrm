@@ -8,7 +8,9 @@ import type { Contact } from '@/components/referrals/contact-assignment';
 import { toast } from 'sonner';
 import { buttonClasses } from '@/components/ui/button';
 import { metaPillClasses, railCardClasses, railTitleClasses, railTextButtonClasses } from '@/components/referrals/referral-rail';
+import { AhaRoutingGuide, noEligibleAhaAgent } from '@/components/referrals/routing-preview';
 import { AGENT_RECOMMENDATION_POLICY, DRAFT_WORKLOAD_STAGE_WEIGHTS } from '@/lib/recommendations/agent-policy-config';
+import { AHA_ROUTING_VERSION } from '@/lib/routing-preview/scoring';
 import type { AgentRecommendation, EvidenceStrength } from '@/lib/recommendations/agent-policy';
 import type { AgentRecommendationResponse, RecommendationFubState } from '@/lib/recommendations/agent-recommendation-response';
 
@@ -107,6 +109,7 @@ export function AgentRecommendationPanel({
   };
 
   const body = load.status === 'done' ? load.body : null;
+  const activeAha = body?.policyVersion === AHA_ROUTING_VERSION;
   const ranked = body?.state === 'ready' ? body.recommendations : [];
   const overrideAgent = override ? ranked.find((entry) => entry.agentId === override) ?? null : null;
 
@@ -147,7 +150,7 @@ export function AgentRecommendationPanel({
         {expanded && (
           <>
             {!canPersistAssignment && <p className="mt-1 text-xs text-foreground-muted">Preview only</p>}
-            {body?.state === 'ready' && body.provisional ? (
+            {body?.state === 'ready' && body.provisional && !activeAha ? (
               <p className="mt-1 text-xs text-foreground-subtle" role="note">
                 Provisional suggestion — every eligible agent has limited history (fewer than {AGENT_RECOMMENDATION_POLICY.minResolvedForEvidence} finished referrals).
               </p>
@@ -160,9 +163,11 @@ export function AgentRecommendationPanel({
                 <button className={buttonClasses({ variant: 'secondary', size: 'sm' })} type="button" onClick={() => void fetchSuggestions()}>Retry</button>
               </div>
             ) : null}
-            {body && body.state !== 'ready' && body.state !== 'unavailable' ? <p className="mt-4 text-sm">{emptyMessage(body.state)}</p> : null}
+            {body && body.state !== 'ready' && body.state !== 'unavailable' ? (
+              <p className="mt-4 text-sm">{activeAha && body.state === 'no_candidates' ? noEligibleAhaAgent : emptyMessage(body.state)}</p>
+            ) : null}
             {body?.state === 'ready' && !top ? (
-              <p className="mt-4 text-sm">No eligible agent suggestion for this referral yet.</p>
+              <p className="mt-4 text-sm">{activeAha ? noEligibleAhaAgent : 'No eligible agent suggestion for this referral yet.'}</p>
             ) : null}
 
             {top ? (
@@ -370,7 +375,27 @@ function comparisonScope(body: AgentRecommendationResponse, windowStart: string)
 }
 
 function CalculationDetails({ body, shown }: { body: AgentRecommendationResponse | null; shown: AgentRecommendation[] }) {
-  if (!body || body.state !== 'ready' || !body.baselines) return null;
+  if (!body || body.state !== 'ready') return null;
+  if (body.policyVersion === AHA_ROUTING_VERSION) {
+    return (
+      <details className="min-w-0">
+        <summary className="cursor-pointer text-foreground-muted">How this was calculated</summary>
+        <div className="mt-2 rounded-lg border border-border bg-surface px-3 py-2 text-xs">
+          <h4 className="font-semibold">AHA email routing scores</h4>
+          <dl className="mt-1 divide-y divide-border">
+            {shown.map(entry => (
+              <div key={entry.agentId} className="flex justify-between gap-2 py-1.5">
+                <dt className="min-w-0 break-words">{entry.name}</dt>
+                <dd className="shrink-0 tabular-nums"><strong>{entry.score.toFixed(1)}</strong> / 100</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+        <AhaRoutingGuide />
+      </details>
+    );
+  }
+  if (!body.baselines) return null;
   const weights = AGENT_RECOMMENDATION_POLICY.weights;
   const windowStart = body.totals.windowStart ? new Date(body.totals.windowStart).toLocaleDateString('en-US', { timeZone: 'America/Denver' }) : '';
   return (

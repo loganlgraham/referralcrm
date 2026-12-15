@@ -7,6 +7,8 @@ import { toast } from 'sonner';
 import useSWR from 'swr';
 
 import { AgentAdminEditor, type AgentAdminEditorProps } from '@/components/people/agent-admin-editor';
+import { initialCoverageLocations } from '@/components/people/agent-coverage';
+import { AgentCoverageList } from '@/components/people/agent-coverage-list';
 import { AgentNpsEditor } from '@/components/people/agent-nps-editor';
 import { SendWelcomeEmailButton } from '@/components/people/send-welcome-email-button';
 import { promptInactiveMetricsChoice } from '@/components/people/inactive-metrics-toast';
@@ -92,16 +94,8 @@ export function AgentOverviewCard({
     }
   };
 
-  const coverageLabels = useMemo(() => {
-    if (Array.isArray(agent.coverageLocations) && agent.coverageLocations.length > 0) {
-      return agent.coverageLocations.map((location) => location.label);
-    }
-
-    if (Array.isArray(agent.coverageAreas)) {
-      return agent.coverageAreas;
-    }
-
-    return [];
+  const coverage = useMemo(() => {
+    return initialCoverageLocations(agent.coverageLocations, agent.coverageAreas);
   }, [agent.coverageAreas, agent.coverageLocations]);
 
   const signupStatusDisplay = useMemo(() => {
@@ -170,7 +164,7 @@ export function AgentOverviewCard({
           <>
             <CopyButton value={agent.name} label="Copy name" />
             {!agent.active && agent.includeInMetrics === false && (
-              <span className="text-eyebrow inline-flex items-center rounded-full bg-warning-soft px-2 py-0.5 text-warning">
+              <span className="inline-flex items-center rounded-full bg-warning-soft px-2 py-0.5 text-eyebrow text-warning">
                 Excluded from leaderboards
               </span>
             )}
@@ -286,9 +280,9 @@ export function AgentOverviewCard({
           <p className="text-eyebrow text-foreground-subtle">States Licensed</p>
           <p className="font-medium text-foreground">{agent.statesLicensed?.join(', ') || '—'}</p>
         </div>
-        <div>
+        <div className="min-w-0">
           <p className="text-eyebrow text-foreground-subtle">Areas Covered</p>
-          <p className="font-medium text-foreground">{coverageLabels.slice(0, 10).join(', ') || '—'}</p>
+          <AgentCoverageList key={agent._id} areas={coverage} />
         </div>
         <div>
           <p className="text-eyebrow text-foreground-subtle">Specialties</p>

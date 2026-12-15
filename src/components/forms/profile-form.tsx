@@ -8,15 +8,18 @@ import { differenceInYears, parseISO } from 'date-fns';
 import { fetcher } from '@/utils/fetcher';
 import { AGENT_LANGUAGE_OPTIONS, AGENT_SPECIALTY_OPTIONS } from '@/constants/agent-options';
 import { cn } from '@/lib/cn';
+import { AgentRoutingBio } from '@/components/people/agent-routing-bio';
 import { PageHeader } from '@/components/ui/page-header';
 import { Button } from '@/components/ui/button';
 import { Input, Textarea } from '@/components/ui/input';
 import { FieldGrid, FieldGroup, FieldLabel, selectFieldClasses } from '@/components/ui/field-group';
-
-interface CoverageLocation {
-  label: string;
-  zipCodes: string[];
-}
+import {
+  deriveZipCodes,
+  initialCoverageLocations,
+  mergeCoverageLocations,
+  normalizeZipCode,
+  type CoverageLocation,
+} from '@/components/people/agent-coverage';
 
 interface AgentProfileResponse {
   role: 'agent';
@@ -99,69 +102,6 @@ export function ProfileForm() {
   const { data, mutate } = useSWR<ProfileResponse>('/api/me/profile', fetcher);
   const [saving, setSaving] = useState(false);
 
-  const normalizeZipCode = (value: string) => {
-    const digits = value.replace(/\D/g, '');
-    if (digits.length < 5) {
-      return null;
-    }
-    return digits.slice(0, 5);
-  };
-
-  const sanitizeCoverageLocations = (
-    locations: CoverageLocation[] | undefined,
-    fallbackZipCodes: string[] = []
-  ): CoverageLocation[] => {
-    const uniqueByLabel = new Map<string, CoverageLocation>();
-
-    if (Array.isArray(locations)) {
-      locations.forEach((location) => {
-        const label = location?.label?.trim();
-        if (!label) {
-          return;
-        }
-
-        const normalizedZipCodes = Array.from(
-          new Set(
-            (Array.isArray(location.zipCodes) ? location.zipCodes : [])
-              .map((zip) => normalizeZipCode(zip))
-              .filter((zip: string | null): zip is string => Boolean(zip))
-          )
-        );
-
-        if (normalizedZipCodes.length === 0) {
-          return;
-        }
-
-        const key = label.toLowerCase();
-        const existing = uniqueByLabel.get(key);
-        if (existing) {
-          const merged = Array.from(new Set([...existing.zipCodes, ...normalizedZipCodes]));
-          uniqueByLabel.set(key, { label: existing.label, zipCodes: merged });
-        } else {
-          uniqueByLabel.set(key, { label, zipCodes: normalizedZipCodes });
-        }
-      });
-    }
-
-    if (uniqueByLabel.size > 0) {
-      return Array.from(uniqueByLabel.values());
-    }
-
-    const normalizedFallback = Array.from(
-      new Set(
-        fallbackZipCodes
-          .map((zip: string) => normalizeZipCode(zip))
-          .filter((zip: string | null): zip is string => Boolean(zip))
-      )
-    );
-
-    if (normalizedFallback.length === 0) {
-      return [];
-    }
-
-    return normalizedFallback.map((zip: string) => ({ label: zip, zipCodes: [zip] }));
-  };
-
   const initialState = useMemo<FormState>(() => {
     if (!data) {
       return {
@@ -182,7 +122,7 @@ export function ProfileForm() {
     }
 
     if (data.role === 'agent') {
-      const coverageLocations = sanitizeCoverageLocations(
+      const coverageLocations = initialCoverageLocations(
         data.coverageLocations,
         data.coverageAreas ?? []
       );
@@ -350,63 +290,6 @@ export function ProfileForm() {
       .map((entry) => entry.trim())
       .filter(Boolean)
       .map((entry) => (transform ? transform(entry) : entry));
-
-  const deriveZipCodes = (locations: CoverageLocation[]): string[] =>
-    Array.from(
-      new Set(
-        locations.flatMap((location) =>
-          (Array.isArray(location.zipCodes) ? location.zipCodes : [])
-            .map((zip) => normalizeZipCode(zip))
-            .filter((zip: string | null): zip is string => Boolean(zip))
-        )
-      )
-    );
-
-  const mergeCoverageLocations = (
-    existing: CoverageLocation[],
-    incoming: CoverageLocation[]
-  ): CoverageLocation[] => {
-    const merged = new Map<string, CoverageLocation>();
-
-    existing.forEach((location) => {
-      merged.set(location.label.toLowerCase(), {
-        label: location.label,
-        zipCodes: Array.from(new Set(location.zipCodes)),
-      });
-    });
-
-    incoming.forEach((location) => {
-      const label = location.label?.trim();
-      if (!label) {
-        return;
-      }
-
-      const normalizedZipCodes = Array.from(
-        new Set(
-          (Array.isArray(location.zipCodes) ? location.zipCodes : [])
-            .map((zip) => normalizeZipCode(zip))
-            .filter((zip: string | null): zip is string => Boolean(zip))
-        )
-      );
-
-      if (normalizedZipCodes.length === 0) {
-        return;
-      }
-
-      const key = label.toLowerCase();
-      const existingLocation = merged.get(key);
-      if (existingLocation) {
-        merged.set(key, {
-          label: existingLocation.label,
-          zipCodes: Array.from(new Set([...existingLocation.zipCodes, ...normalizedZipCodes])),
-        });
-      } else {
-        merged.set(key, { label, zipCodes: normalizedZipCodes });
-      }
-    });
-
-    return Array.from(merged.values());
-  };
 
   const updateCoverageLocations = (updater: (current: CoverageLocation[]) => CoverageLocation[]) => {
     setForm((previous) => ({
@@ -719,7 +602,7 @@ export function ProfileForm() {
             <div>
               <p className="text-xs text-foreground-subtle">Areas covered</p>
               <div className="mt-2">
-                {renderBadgeList(profile.coverageLocations?.map((location) => location.label))}
+                {renderBadgeList(initialState.coverageLocations.map((location) => location.label))}
               </div>
             </div>
             <div className="sm:col-span-2">
@@ -1024,6 +907,7 @@ export function ProfileForm() {
           {data.role === 'admin' && readOnlyAdmin(data)}
         </>
       )}
+      {data.role === 'agent' && <AgentRoutingBio key={data._id} agentId={data._id} />}
     </div>
   );
 }

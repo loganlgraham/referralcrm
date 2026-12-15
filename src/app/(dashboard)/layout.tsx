@@ -30,7 +30,12 @@ export default async function DashboardLayout({ children }: { children: ReactNod
       <main className="px-4 pb-10 pt-6 md:ml-64 md:px-8 md:pb-12 md:pt-8">
         <DashboardClientShell>
           <div className="mx-auto max-w-7xl space-y-6">
-            {isSurveySandbox() && (
+            {isSurveySandbox() && process.env.ROUTING_LAB === '1' ? (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-foreground-muted">
+                <span>Local routing test · Sample data · Changes stay on this Mac</span>
+                {session.user.role === 'admin' && <Link href="/routing-lab" prefetch={false} className="font-semibold underline">Routing preview</Link>}
+              </div>
+            ) : isSurveySandbox() && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-surface-raised px-4 py-2 text-sm">
                 <span>Local survey test · Sample referrals · Email stays here</span>
                 {session.user.role === 'admin' && <Link href="/survey-lab" prefetch={false} className="font-semibold underline">Test inbox &amp; sample deals</Link>}

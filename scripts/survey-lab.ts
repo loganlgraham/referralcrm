@@ -5,7 +5,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import bcrypt from 'bcryptjs';
 import mongoose from 'mongoose';
-import { MongoMemoryServer } from 'mongodb-memory-server';
+import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import { User } from '../src/models/user';
 import { Agent } from '../src/models/agent';
 import { LenderMC } from '../src/models/lender';
@@ -14,7 +14,9 @@ import { Payment } from '../src/models/payment';
 import { NPSToken } from '../src/models/nps-token';
 import { generateNPSToken, updateNPSScore } from '../src/lib/server/nps';
 import { labPassword, labUsernames } from './survey-lab-accounts';
+import { prepareLocalRecognizer, seedRoutingLab } from './routing-lab';
 
+const routing = process.argv.includes('--routing');
 const daysAgo = (days: number) => new Date(Date.now() - days * 86400000);
 
 async function seed() {
@@ -81,6 +83,7 @@ async function seed() {
     { name: 'Anne Kim', email: 'anne@example.com', phone: '303-555-0105' },
   ]);
 
+  if (routing) return seedRoutingLab(admin._id, sarah._id, chris._id);
   let sequence = 0;
   async function fixture(
     name: string,
@@ -312,16 +315,16 @@ async function seed() {
 }
 
 async function main() {
-  const port = Number(process.env.SURVEY_LAB_PORT ?? 4317);
+  const port = Number(process.env.SURVEY_LAB_PORT ?? (routing ? 4327 : 4317));
   if (!Number.isInteger(port) || port < 1024 || port > 65535)
     throw new Error('Invalid local port');
   const origin = 'http://127.0.0.1:' + port;
-  const server = await MongoMemoryServer.create({
-    instance: { ip: '127.0.0.1' },
-  });
+  const server = routing
+    ? await MongoMemoryReplSet.create({ replSet: { count: 1, ip: '127.0.0.1' } })
+    : await MongoMemoryServer.create({ instance: { ip: '127.0.0.1' } });
   try {
     const uri =
-      server.getUri('survey-fixture-' + randomBytes(6).toString('hex')) +
+      server.getUri('survey-fixture-' + randomBytes(6).toString('hex')).split('?')[0] +
       '?tls=false';
     await mongoose.connect(uri);
     await seed();
@@ -333,6 +336,8 @@ async function main() {
       NODE_ENV: 'development',
       NEXT_TELEMETRY_DISABLED: '1',
       SURVEY_SANDBOX: '1',
+      ROUTING_LAB: routing ? '1' : '',
+      ROUTING_LAB_OCR: routing ? prepareLocalRecognizer() : '',
       NEXTAUTH_SECRET: randomBytes(32).toString('hex'),
       NEXTAUTH_URL: origin,
       APP_URL: origin,
@@ -367,8 +372,8 @@ async function main() {
       { env, stdio: 'inherit' },
     );
     console.log(
-      'Survey lab',
-      origin + '/login?callbackUrl=/survey-lab',
+      routing ? 'Routing lab' : 'Survey lab',
+      origin + '/login?callbackUrl=' + (routing ? '/routing-lab' : '/survey-lab'),
       '· ' + labUsernames.admin + ' / ' + labPassword,
     );
     process.once('SIGINT', () => child.kill('SIGINT'));

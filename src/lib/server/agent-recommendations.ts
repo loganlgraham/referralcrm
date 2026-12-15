@@ -72,7 +72,7 @@ export async function buildAgentRecommendations(input: {
   const mcId = input.mcOverride === undefined ? idOf(input.referral.lender) : input.mcOverride;
   const storedBucket = input.referral.ahaBucket;
   const bucket: 'AHA' | 'AHA_OOS' | null = storedBucket === 'AHA' || storedBucket === 'AHA_OOS' ? storedBucket : null;
-  // The AHA channel uses the entire AHA pool and no geographic scoring.
+  // Keep the full AHA pool. The email policy scores geography after this eligibility pass.
   const zips = bucket === 'AHA' ? [] : requestedZips;
 
   if (input.referral.org !== 'AHA' || (input.autoAssignAha && bucket !== 'AHA')) {

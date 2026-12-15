@@ -2,6 +2,7 @@
 
 import { useState } from 'react';
 import useSWR from 'swr';
+import { AhaRoutingGuide } from '@/components/referrals/routing-preview';
 import { FieldGroup } from '@/components/ui/field-group';
 import { cn } from '@/lib/cn';
 
@@ -80,9 +81,15 @@ export function AhaAutoAssignSettings() {
     >
       <div id="aha-auto-assign-description" className="space-y-1 text-sm">
         <p className="text-foreground">
-          Referrio pairs new AHA email leads with the top eligible agent and sends them to that agent in Follow Up Boss.
+          When enabled, Referrio uses the active 100-point model to pair new AHA email leads and sends each lead to the selected agent in Follow Up Boss.
         </p>
+        <p className="text-foreground-muted">When off, the same model suggests an agent. You choose who to assign and when to send to Follow Up Boss.</p>
+        <p className="text-foreground-muted">Leads stay in the manual queue if no agent has enough referral history and a verified Follow Up Boss link. Existing assignments stay unchanged.</p>
         <p className="text-foreground-muted">Stays on until you turn it off. AHA OOS leads still go to Kristen in Follow Up Boss.</p>
+        <details className="pt-1 text-xs text-foreground-muted">
+          <summary className="cursor-pointer font-medium">How agents are ranked</summary>
+          <AhaRoutingGuide />
+        </details>
         {!production ? (
           <p className="text-foreground-muted">Open referrio.app to change this setting.</p>
         ) : !live ? (

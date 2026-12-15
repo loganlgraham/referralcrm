@@ -32,6 +32,7 @@ import { fubReferralRoute, needsInitialAgentSuggestion, referralWorkflowRoute } 
 import { TeamCard } from '@/components/referrals/team-card';
 import { FubAgentMapping } from '@/components/referrals/fub-agent-mapping';
 import { AgentRecommendationPanel } from '@/components/referrals/agent-recommendation-panel';
+import { RoutingPreview } from '@/components/referrals/routing-preview';
 import { RailCard, railCardClasses, railTitleClasses } from '@/components/referrals/referral-rail';
 
 type ViewerRole = 'admin' | 'manager' | 'agent' | 'mc' | 'viewer' | string;
@@ -943,22 +944,28 @@ export function ReferralHeader({
             showAgentCcField={showAgentCcField}
             showMcCcField={showMcCcField}
             agentRecommendationSlot={showAgentRecommendation ? (
-              <AgentRecommendationPanel
-                key={String(referral._id)}
-                referralId={String(referral._id)}
-                mcId={effectiveMcContact?.id ?? null}
-                zips={recommendationZips}
-                reviewIntakeSuggestion={referral.agentSelectionSource === 'auto' && status === 'New Lead'}
-                assignedAgentId={workflowAgent?.id ?? null}
-                side={referral.clientType === 'Seller' ? 'sell' : 'buy'}
-                assignedAgentName={workflowAgent?.name ?? null}
-                canPersistAssignment={viewerRole === 'admin' && canAssignBuyAgent}
-                onAssigned={contact => {
-                  const update = referral.clientType === 'Seller' ? onSellSideAgentContactChange : onBuySideAgentContactChange;
-                  update?.(contact);
-                }}
-                embedded
-              />
+              <>
+                <AgentRecommendationPanel
+                  key={String(referral._id)}
+                  referralId={String(referral._id)}
+                  mcId={effectiveMcContact?.id ?? null}
+                  zips={recommendationZips}
+                  reviewIntakeSuggestion={referral.agentSelectionSource === 'auto' && status === 'New Lead'}
+                  assignedAgentId={workflowAgent?.id ?? null}
+                  side={referral.clientType === 'Seller' ? 'sell' : 'buy'}
+                  assignedAgentName={workflowAgent?.name ?? null}
+                  canPersistAssignment={viewerRole === 'admin' && canAssignBuyAgent}
+                  onAssigned={contact => {
+                    const update = referral.clientType === 'Seller' ? onSellSideAgentContactChange : onBuySideAgentContactChange;
+                    update?.(contact);
+                  }}
+                  embedded
+                />
+                {viewerRole === 'admin' && referral.inboundEmail?.channel === 'AHA' &&
+                  referral.ahaBucket === 'AHA' && referral.origin === 'admin' && (
+                    <RoutingPreview referralId={String(referral._id)} />
+                  )}
+              </>
             ) : null}
           />
 

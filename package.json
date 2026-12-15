@@ -17,6 +17,7 @@
     "test:e2e:lab": "cross-env PLAYWRIGHT_USE_LAB=1 playwright test",
     "fixture:paired-fub": "tsx scripts/paired-fub-fixture-launcher.ts",
     "survey:lab": "tsx scripts/survey-lab.ts",
+    "routing:lab": "tsx scripts/survey-lab.ts --routing",
     "seed": "tsx scripts/seed.ts",
     "send-auto-reminders": "tsx scripts/send-auto-update-reminders.ts",
     "migrate:fee-breakdown-documents": "tsx scripts/migrate-fee-breakdown-documents.ts"

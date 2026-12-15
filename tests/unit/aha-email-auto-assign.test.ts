@@ -7,7 +7,9 @@ import { NextRequest } from 'next/server';
 
 import { POST } from '@/app/api/inbound-email/route';
 import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
+import type { RoutingFact } from '@/lib/routing-preview/types';
 import { refreshAgentSuggestion } from '@/lib/server/agent-auto-suggest';
+import { buildAgentRecommendations } from '@/lib/server/agent-recommendations';
 import { manageAhaAutoAssign } from '@/lib/server/aha-auto-assign-settings';
 import { autoAssignAhaEmail } from '@/lib/server/aha-email-auto-assign';
 import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
@@ -16,13 +18,14 @@ import { sendAutoAssignedAha } from '@/lib/server/mock-fub-send';
 import { ACCOUNT_OWNER_KEY, AccountOwner } from '@/models/account-owner';
 import { AdminTask } from '@/models/admin-task';
 import { Agent } from '@/models/agent';
+import { AgentRoutingProfile } from '@/models/agent-routing-profile';
 import { InboundReferralMessage } from '@/models/inbound-referral-message';
 import { IntelligenceAgentLink } from '@/models/intelligence-link';
 import { LenderMC } from '@/models/lender';
 import { FubSendAttempt } from '@/models/mock-fub';
 import { Notification } from '@/models/notification';
 import { Payment } from '@/models/payment';
-import { Referral } from '@/models/referral';
+import { Referral, type ReferralDocument } from '@/models/referral';
 import { User } from '@/models/user';
 
 jest.mock('@vercel/functions', () => ({ waitUntil: jest.fn() }));
@@ -70,6 +73,21 @@ async function link(agentId: Types.ObjectId, fubUserId: number) {
   });
 }
 
+const privateStrength: RoutingFact = {
+  source: 'admin', kind: 'strength', side: 'buy', detail: 'Private review marker. Experienced with septic systems and private wells.',
+};
+const matchingEmail = [
+  'First: Taylor', 'Last: Client', 'Email: taylor@example.com', 'Phone: 303-555-0100',
+  'Zip: 80107', 'Loan Number: 12345678901', 'Source: ChrisL', 'Notes: Buyer needs help with septic systems and private wells.',
+].join('\n');
+
+async function seedProfile(agentId: Types.ObjectId, approved: RoutingFact[]) {
+  await AgentRoutingProfile.create({
+    _id: agentId, version: 1, bio: 'Private bio marker. I specialize in septic systems and private wells.',
+    facts: approved.map(data => ({ data, reviewedBy: owner, reviewedAt: new Date(), reviewedVersion: 1 })),
+  });
+}
+
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create();
   await mongoose.connect(mongo.getUri());
@@ -105,9 +123,9 @@ beforeEach(async () => {
   await manageAhaAutoAssign(String(owner), true);
 });
 
-async function receive(options: { subject?: string; text?: string; to?: string | string[]; id?: string } = {}) {
+async function receive(options: { subject?: string; text?: string; to?: string | string[]; id?: string; receivedAt?: Date } = {}) {
   const id = options.id ?? messageId;
-  const body = JSON.stringify({ type: 'email.received', data: { email_id: id, created_at: new Date().toISOString() } });
+  const body = JSON.stringify({ type: 'email.received', data: { email_id: id, created_at: (options.receivedAt ?? new Date()).toISOString() } });
   global.fetch = jest.fn(async () => Response.json({
     id, from: 'test@example.com', to: Array.isArray(options.to) ? options.to : [options.to ?? 'forwarded@example.com'],
     subject: options.subject ?? 'Add Contact',
@@ -122,11 +140,11 @@ async function receive(options: { subject?: string; text?: string; to?: string |
 
 it('pairs a forwarded AHA email once, skips an unmapped higher rank and uses the complete AHA handoff', async () => {
   expect((await receive()).status).toBe(200);
-  const lead = await Referral.findOne({ 'inboundEmail.messageId': messageId });
+  const lead = await Referral.findOne({ 'inboundEmail.messageId': messageId }).lean<ReferralDocument>().orFail();
   expect(lead).toMatchObject({
     status: 'Paired', buyStatus: 'Paired', sellStatus: 'New Lead', dealSide: 'buy', agentSelectionSource: 'auto',
     sla: { lastPairedAt: expect.any(Date), timeToAssignmentHours: 0 },
-    agentSuggestion: { status: 'applied', policyVersion: 'aha-auto-assign-v1', agentName: 'Ben Agent' },
+    agentSuggestion: { status: 'applied', policyVersion: 'aha-auto-assign-v2', agentName: 'Ben Agent' },
   });
   expect(String(lead.assignedAgent)).toBe(String(agent));
   expect(String(lead.buySideAgent)).toBe(String(agent));
@@ -147,8 +165,128 @@ it('pairs a forwarded AHA email once, skips an unmapped higher rank and uses the
   expect(waitUntil).toHaveBeenCalledTimes(1);
   await refreshAgentSuggestion(String(lead._id));
   expect((await Referral.findById(lead._id)).agentSuggestion).toMatchObject({
-    status: 'applied', policyVersion: 'aha-auto-assign-v1', agentName: 'Ben Agent', reasons: [],
+    status: 'applied', policyVersion: 'aha-auto-assign-v2', agentName: 'Ben Agent', reasons: [],
   });
+});
+
+it.each(['MC note', 'approved transaction', 'Referrio closing'])(
+  'uses the %s to change a new AHA email pairing without sharing private routing evidence',
+  async evidence => {
+    await link(otherAgent, 75);
+    // A little more active work puts Ben behind Alex before matching this buyer.
+    await Referral.collection.insertOne({
+      borrower: { email: 'active@example.com' }, clientType: 'Buyer', createdAt: new Date(),
+      status: 'Paired', assignedAgent: agent, buySideAgent: agent,
+    });
+    const address = '901 Private Street, Elizabeth, CO 80107';
+    const day = new Date(Date.now() - 86400000).toISOString().slice(0, 10);
+    if (evidence === 'MC note') await seedProfile(agent, [privateStrength]);
+    if (evidence === 'approved transaction') {
+      await seedProfile(agent, [{
+        source: 'screenshot', kind: 'deal', side: 'buy', address, city: 'Elizabeth', state: 'CO',
+        zip: '80107', date: day, price: 455000, loan: 'FHA', loanOfficer: 'Private Officer',
+      }]);
+    }
+    if (evidence === 'Referrio closing') {
+      await Payment.updateOne({ agentId: agent }, { $set: {
+        closingDate: new Date(day), propertyAddress: address, propertyPostalCode: '80107', propertyCity: 'Elizabeth',
+      } });
+    }
+
+    const mc = await LenderMC.findOne({ name: 'Chris Leo' });
+    const baseline = await buildAgentRecommendations({
+      referral: { _id: new Types.ObjectId(), org: 'AHA', ahaBucket: 'AHA', lookingInZip: '80107', lender: mc._id },
+      autoAssignAha: true, mcOverride: undefined, zipOverride: null, fubPermitted: false,
+    });
+    const eligible = baseline.recommendations.filter(row => row.adequateHistory);
+    expect(eligible.map(row => row.agentId)).toEqual([String(otherAgent), String(agent)]);
+    expect(eligible[0].score).toBeGreaterThan(eligible[1].score);
+
+    expect((await receive({ text: evidence === 'MC note' ? matchingEmail : undefined })).status).toBe(200);
+    const lead = await Referral.findOne({ 'inboundEmail.messageId': messageId }).lean<ReferralDocument>().orFail();
+    expect(lead).toMatchObject({
+      status: 'Paired', agentSelectionSource: 'auto',
+      agentSuggestion: { status: 'applied', policyVersion: 'aha-auto-assign-v2', agentName: 'Ben Agent', reasons: [] },
+    });
+    expect(String(lead.assignedAgent)).toBe(String(agent));
+    expect(String(lead.buySideAgent)).toBe(String(agent));
+    expect(client.assignAgent).toHaveBeenCalledTimes(1);
+    expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ fubUserId: 72, tags: ['AFCLead'] }));
+    expect(client.addNote).toHaveBeenCalledTimes(3);
+    const attempt = await FubSendAttempt.findOne({ referralId: lead._id }).lean();
+    expect(attempt).toMatchObject({ status: 'success', route: 'AHA', fubUserId: 72 });
+    const shared = JSON.stringify({
+      lead, attempt, handoff: Object.values(client).map(method => method.mock.calls),
+      automation: jest.mocked(ensureFubAuditPlaybook).mock.calls,
+    });
+    expect(shared).not.toMatch(/Private (?:review|bio) marker|901 Private Street|Private Officer|previewScore|noteMatch|breakdown/);
+  },
+);
+
+it('ignores an unreviewed bio even when it matches the MC note', async () => {
+  await Promise.all([link(otherAgent, 75), seedProfile(agent, [])]);
+  client.assignAgent.mockResolvedValueOnce({ assignedUserId: 75, previousUserId: null });
+  expect((await receive({ text: matchingEmail })).status).toBe(200);
+  const lead = await Referral.findOne({ 'inboundEmail.messageId': messageId });
+  expect(String(lead.assignedAgent)).toBe(String(otherAgent));
+  expect(client.assignAgent).toHaveBeenCalledWith(expect.objectContaining({ fubUserId: 75 }));
+});
+
+it('leaves a delayed AHA message received before the owner enabled assignment in the manual queue', async () => {
+  await seedProfile(agent, [privateStrength]);
+  const receivedAt = new Date(Date.now() - 86400000);
+  expect((await receive({ receivedAt, text: matchingEmail })).status).toBe(200);
+  const lead = await Referral.findOne({ 'inboundEmail.messageId': messageId }).lean<ReferralDocument>().orFail();
+  expect(lead.status).toBe('New Lead');
+  expect(lead.assignedAgent).toBeUndefined();
+  expect(await AdminTask.distinct('ruleKey', { referralId: lead._id, status: 'open' })).toEqual(['assign_agent_paired']);
+  expect(client.resolveCustomer).not.toHaveBeenCalled();
+});
+
+it('leaves existing pairings and open leads untouched across switch changes, new intake and webhook retries', async () => {
+  const open = { id: 'old-open', text: matchingEmail.replace('taylor@', 'open@').replace('12345678901', '22345678901') };
+  await manageAhaAutoAssign(String(owner), false);
+  expect((await receive(open)).status).toBe(200);
+  const earlier = await Referral.create({
+    org: 'AHA', ahaBucket: 'AHA', clientType: 'Buyer', inboundEmail: { messageId: 'old-paired', channel: 'AHA' },
+    borrower: { name: 'Earlier', email: 'earlier@example.com', phone: '303-555-0110' },
+    status: 'Paired', buyStatus: 'Paired', assignedAgent: otherAgent, buySideAgent: otherAgent, agentSelectionSource: 'auto',
+    agentSuggestion: { status: 'applied', agentId: otherAgent, agentName: 'Alex Unmapped', policyVersion: 'aha-auto-assign-v1' },
+  });
+  await InboundReferralMessage.create({ _id: 'old-paired', referralId: earlier._id });
+  const previousLeads = () => Referral.collection.find({
+    'inboundEmail.messageId': { $in: [open.id, 'old-paired'] },
+  }).sort({ 'inboundEmail.messageId': 1 }).toArray();
+  const previous = await previousLeads();
+  expect(previous).toHaveLength(2);
+  expect(previous[0]).toMatchObject({ status: 'New Lead' });
+  expect(previous[0].assignedAgent).toBeUndefined();
+  expect(previous[1].agentSuggestion.policyVersion).toBe('aha-auto-assign-v1');
+  expect(client.resolveCustomer).not.toHaveBeenCalled();
+  await Promise.all([link(otherAgent, 75), seedProfile(agent, [privateStrength])]);
+  await manageAhaAutoAssign(String(owner), true);
+  expect((await receive({ text: matchingEmail })).status).toBe(200);
+  const initial = await Referral.collection.findOne({ 'inboundEmail.messageId': messageId });
+  expect(String(initial?.assignedAgent)).toBe(String(agent));
+  expect(initial?.agentSuggestion.policyVersion).toBe('aha-auto-assign-v2');
+  expect(await previousLeads()).toEqual(previous);
+
+  // Move the supporting experience to the other agent. None of these message
+  // IDs should enter selection again, even the one received with the switch off.
+  await Promise.all([
+    AgentRoutingProfile.updateOne({ _id: agent }, { $set: { facts: [], version: 2 } }),
+    seedProfile(otherAgent, [privateStrength]),
+  ]);
+  for (const delivery of [open, { id: 'old-paired' }, { text: matchingEmail }]) {
+    expect((await receive(delivery)).status).toBe(202);
+  }
+  expect(await previousLeads()).toEqual(previous);
+  expect(await Referral.collection.findOne({ 'inboundEmail.messageId': messageId })).toEqual(initial);
+  expect(await Referral.countDocuments({ 'inboundEmail.messageId': { $exists: true } })).toBe(3);
+  expect(await FubSendAttempt.countDocuments()).toBe(1);
+  expect(client.assignAgent).toHaveBeenCalledTimes(1);
+  expect(client.addNote).toHaveBeenCalledTimes(3);
+  expect(ensureFubAuditPlaybook).toHaveBeenCalledTimes(1);
 });
 
 it('finishes the same send and reconciles Paired tasks when scheduling fails', async () => {
@@ -188,12 +326,17 @@ it.each(['off', 'preview', 'mixed AHA first', 'mixed OOS first', 'no contact', '
     if (reason === 'preview') process.env.VERCEL_ENV = 'preview';
     if (reason === 'duplicate loan') await Referral.collection.insertOne({ loanFileNumber: '12345678901' });
     if (reason === 'competing links') await link(otherAgent, 72);
-    if (reason === 'insufficient history') await Payment.deleteMany({});
+    if (reason === 'insufficient history') {
+      await Promise.all([
+        Payment.deleteMany({}),
+        seedProfile(agent, [privateStrength, { source: 'admin', kind: 'coverage', side: 'buy', detail: '80107' }]),
+      ]);
+    }
     if (reason === 'offline') jest.mocked(liveFubEnabled).mockReturnValue(false);
     const both = ['import+aha@referrio.app', 'import+ahaoos@referrio.app'];
     const response = await receive({
       to: reason === 'mixed AHA first' ? both : reason === 'mixed OOS first' ? both.reverse() : undefined,
-      text: reason === 'no contact' ? 'First: Missing' : undefined,
+      text: reason === 'no contact' ? 'First: Missing' : reason === 'insufficient history' ? matchingEmail : undefined,
     });
     expect(response.status).toBe(200);
     const lead = await Referral.findOne({ 'inboundEmail.messageId': messageId });

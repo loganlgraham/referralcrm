@@ -8,7 +8,8 @@ import { sameOriginRequest } from '@/lib/intelligence/panel';
 import { VERIFIED_FUB_ACCOUNT_ID } from '@/lib/intelligence/access-control';
 import { AGENT_RECOMMENDATION_POLICY } from '@/lib/recommendations/agent-policy';
 import { emptyRecommendationResponse } from '@/lib/recommendations/agent-recommendation-response';
-import { buildAgentRecommendations, parseMcParam, parseZipParam, type RecommendationReferral } from '@/lib/server/agent-recommendations';
+import { buildAgentRecommendations, parseMcParam, parseZipParam } from '@/lib/server/agent-recommendations';
+import { ahaEmailSuggestions, type AhaRoutingReferral } from '@/lib/server/aha-routing';
 import { authorizeFubViewer } from '@/lib/server/intelligence-viewer';
 import { Referral } from '@/models/referral';
 import { zipToState } from '@/utils/location';
@@ -35,9 +36,9 @@ export async function GET(request: NextRequest, context: RouteContext): Promise<
   try {
     await connectMongo();
     const referral = await Referral.findById(context.params.id)
-      .select('org origin clientType inboundEmail ahaBucket lookingInZip lookingInZips lender assignedAgent buySideAgent sellSideAgent deletedAt')
+      .select('org origin clientType inboundEmail ahaBucket loanType estPurchasePriceCents notes lookingInZip lookingInZips lender assignedAgent buySideAgent sellSideAgent deletedAt')
       .populate('assignedAgent buySideAgent sellSideAgent', 'ahaDesignation')
-      .lean<(RoutingSource & RecommendationReferral & { deletedAt?: Date | null; assignedAgent?: Types.ObjectId }) | null>();
+      .lean<(RoutingSource & AhaRoutingReferral & { deletedAt?: Date | null; assignedAgent?: Types.ObjectId }) | null>();
     if (!referral || referral.deletedAt) return json(emptyRecommendationResponse('unavailable', version), 404);
     const bucket = referralWorkflowRoute(referral);
     const organization = bucket ? 'AHA' : 'AFC';
@@ -50,6 +51,12 @@ export async function GET(request: NextRequest, context: RouteContext): Promise<
     });
     if (!canView || (viewer.role !== 'admin' && viewer.role !== 'manager')) {
       return json(emptyRecommendationResponse('denied', version), 403);
+    }
+    // AHA email suggestions use the saved intake, just like automatic assignment.
+    // Query-string overrides and unsaved test notes must never decide a live pick.
+    if (referral.origin === 'admin' && referral.org === 'AHA' && referral.ahaBucket === 'AHA'
+      && referral.inboundEmail?.channel === 'AHA' && referral.inboundEmail.messageId) {
+      return json(await ahaEmailSuggestions(referral), 200);
     }
     const fubPermitted = viewer.access.ok && process.env.REFERRIO_FUB_ACCOUNT_ID === VERIFIED_FUB_ACCOUNT_ID;
     const params = request.nextUrl.searchParams;

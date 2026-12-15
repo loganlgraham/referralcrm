@@ -4,9 +4,11 @@ import { notFound } from 'next/navigation';
 import { getCurrentSession } from '@/lib/auth';
 import { getAgentProfile } from '@/lib/server/people';
 import { getReferrals } from '@/lib/server/referrals';
+import { isSurveySandbox } from '@/lib/server/survey-sandbox';
 import { PersonNotes } from '@/components/people/person-notes';
 import { PersonDealsTable } from '@/components/people/person-deals-table';
 import { AgentOverviewCard } from '@/components/people/agent-overview-card';
+import { AgentRoutingProfile } from '@/components/people/agent-routing-profile';
 import { PersonDeleteSection } from '@/components/people/person-delete-section';
 import { AgentActivityCard } from '@/components/people/agent-activity-card';
 import { ReferralTable, type ReferralRow } from '@/components/tables/referral-table';
@@ -135,6 +137,10 @@ export default async function AgentDetailPage({ params, searchParams }: AgentDet
   return (
     <div className="space-y-5">
       <AgentOverviewCard agent={agent} isAdmin={isAdmin} canViewKpiScore={canViewActivity} />
+      {isAdmin && agent.ahaDesignation === 'AHA' && (
+        <AgentRoutingProfile key={params.id} agentId={params.id} agentName={agent.name}
+          defaultOpen={searchParams.routing === '1'} localOnly={isSurveySandbox()} />
+      )}
       <div className="rounded-card border border-border bg-surface-raised p-4 shadow-card">
         <h2 className="text-eyebrow text-foreground-muted">Performance snapshot</h2>
         <div className="mt-4 grid gap-3 md:grid-cols-3">

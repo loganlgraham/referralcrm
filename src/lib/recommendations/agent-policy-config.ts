@@ -19,7 +19,7 @@ export const AGENT_RECOMMENDATION_POLICY = {
   fubMinComparableAgents: 3,
 } as const;
 
-/** Keep the relative performance and workload weights. AHA routing ignores geography and lender choice. */
+/** Previous AHA ranking for comparison and ties. Live AHA email decisions use aha-routing.ts. */
 export const AHA_AUTO_ASSIGN_POLICY = {
   version: 'aha-auto-assign-v1',
   weights: { mc: 30 / 80, overall: 20 / 80, contract: 15 / 80, workload: 15 / 80, zip: 0, usedAfc: 0 },

@@ -225,6 +225,12 @@ export async function refreshAgentSuggestion(referralId: string): Promise<AutoSu
   // A draft refresh must never replace the recorded automatic selection, even
   // if an intake worker finishes pairing while the draft is being computed.
   if (referral.agentSelectionSource === 'auto') return { outcome: 'skipped', reason: 'already_assigned' };
+  // Staff see the live email recommendation on demand. Don't store a conflicting
+  // draft pick or private matching information when someone edits the ZIP or MC.
+  if (bucket === 'AHA' && referral.inboundEmail?.channel === 'AHA' && referral.inboundEmail.messageId
+      && referral.origin === 'admin' && referral.org === 'AHA' && referral.ahaBucket === 'AHA') {
+    return { outcome: 'skipped', reason: 'live_email_suggestion' };
+  }
   const refreshFilter = { _id: referral._id, agentSelectionSource: { $ne: 'auto' } };
   const ranked = await buildAgentRecommendations({
     referral: {

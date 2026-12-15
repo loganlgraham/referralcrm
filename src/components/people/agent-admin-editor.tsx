@@ -1,6 +1,6 @@
 'use client';
 
-import { ChangeEvent, CSSProperties, FormEvent, useEffect, useMemo, useState } from 'react';
+import { ChangeEvent, CSSProperties, FormEvent, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useSession } from 'next-auth/react';
 import { toast } from 'sonner';
@@ -14,11 +14,13 @@ import { Button } from '@/components/ui/button';
 import { FieldLabel, selectFieldClasses } from '@/components/ui/field-group';
 import { Input, Textarea } from '@/components/ui/input';
 import { cn } from '@/lib/cn';
-
-interface CoverageLocation {
-  label: string;
-  zipCodes: string[];
-}
+import {
+  deriveZipCodes,
+  initialCoverageLocations,
+  mergeCoverageLocations,
+  normalizeZipCode,
+  type CoverageLocation,
+} from '@/components/people/agent-coverage';
 
 export interface AgentAdminEditorProps {
   agent: {
@@ -94,86 +96,7 @@ type FormState = {
   active: boolean;
 };
 
-const normalizeZipCode = (value: string) => {
-  const digits = value.replace(/\D/g, '');
-  if (digits.length < 5) {
-    return null;
-  }
-  return digits.slice(0, 5);
-};
-
-const deriveZipCodes = (locations: CoverageLocation[]): string[] =>
-  Array.from(
-    new Set(
-      locations.flatMap((location) =>
-        (Array.isArray(location.zipCodes) ? location.zipCodes : [])
-          .map((zip) => normalizeZipCode(zip))
-          .filter((zip: string | null): zip is string => Boolean(zip))
-      )
-    )
-  );
-
-const mergeCoverageLocations = (
-  existing: CoverageLocation[],
-  incoming: CoverageLocation[]
-): CoverageLocation[] => {
-  const merged = new Map<string, CoverageLocation>();
-
-  existing.forEach((location) => {
-    merged.set(location.label.toLowerCase(), {
-      label: location.label,
-      zipCodes: Array.from(new Set(location.zipCodes)),
-    });
-  });
-
-  incoming.forEach((location) => {
-    const label = location.label?.trim();
-    if (!label) {
-      return;
-    }
-
-    const normalizedZipCodes = Array.from(
-      new Set(
-        (Array.isArray(location.zipCodes) ? location.zipCodes : [])
-          .map((zip) => normalizeZipCode(zip))
-          .filter((zip: string | null): zip is string => Boolean(zip))
-      )
-    );
-
-    if (normalizedZipCodes.length === 0) {
-      return;
-    }
-
-    const key = label.toLowerCase();
-    const existingLocation = merged.get(key);
-    if (existingLocation) {
-      merged.set(key, {
-        label: existingLocation.label,
-        zipCodes: Array.from(new Set([...existingLocation.zipCodes, ...normalizedZipCodes])),
-      });
-    } else {
-      merged.set(key, { label, zipCodes: normalizedZipCodes });
-    }
-  });
-
-  return Array.from(merged.values());
-};
-
 const buildInitialFormState = (agent: AgentAdminEditorProps['agent']): FormState => {
-  const coverageLocations = Array.isArray(agent.coverageLocations)
-    ? mergeCoverageLocations([], agent.coverageLocations)
-    : [];
-  const fallbackZipCodes = Array.isArray(agent.coverageAreas) ? agent.coverageAreas : [];
-
-  if (coverageLocations.length === 0 && fallbackZipCodes.length > 0) {
-    const fallbackLocations = fallbackZipCodes
-      .map((zip) => normalizeZipCode(zip))
-      .filter((zip: string | null): zip is string => Boolean(zip))
-      .map((zip) => ({ label: zip, zipCodes: [zip] }));
-
-    coverageLocations.push(...fallbackLocations);
-  }
-
   return {
     name: agent.name,
     email: agent.email,
@@ -188,7 +111,7 @@ const buildInitialFormState = (agent: AgentAdminEditorProps['agent']): FormState
     },
     states: Array.isArray(agent.statesLicensed) ? agent.statesLicensed.join(', ') : '',
     coverageDescription: '',
-    coverageLocations,
+    coverageLocations: initialCoverageLocations(agent.coverageLocations, agent.coverageAreas),
     specialties: Array.isArray(agent.specialties) ? agent.specialties : [],
     languages: Array.isArray(agent.languages) ? agent.languages : [],
     ahaDesignation: agent.ahaDesignation ?? '',
@@ -197,18 +120,45 @@ const buildInitialFormState = (agent: AgentAdminEditorProps['agent']): FormState
   };
 };
 
+function coverageDifference(locations: CoverageLocation[], original: CoverageLocation[]) {
+  const byLabel = new Map(original.map(({ label, zipCodes }) => [label.toLowerCase(), new Set(zipCodes)]));
+  return locations.map(({ label, zipCodes }) => ({
+    label,
+    zipCodes: zipCodes.filter(zip => !byLabel.get(label.toLowerCase())?.has(zip)),
+  })).filter(location => location.zipCodes.length > 0);
+}
+
 export function AgentAdminEditor({ agent, variant = 'standalone', className, onSaved }: AgentAdminEditorProps) {
   const router = useRouter();
   const { data: session } = useSession();
   const isAdmin = session?.user?.role === 'admin';
   const [form, setForm] = useState<FormState>(() => buildInitialFormState(agent));
+  const lastAgent = useRef(agent);
   const [saving, setSaving] = useState(false);
   const [isGeneratingCoverage, setIsGeneratingCoverage] = useState(false);
   const [coverageProgress, setCoverageProgress] = useState(0);
   const [sourceHistory, setSourceHistory] = useState<string[]>([]);
 
   useEffect(() => {
-    setForm(buildInitialFormState(agent));
+    const previous = lastAgent.current;
+    if (previous === agent) return;
+    lastAgent.current = agent;
+    const next = buildInitialFormState(agent);
+    const { coverageLocations: before, ...oldDetails } = buildInitialFormState(previous);
+    const { coverageLocations: after, ...newDetails } = next;
+    if (previous._id !== agent._id || JSON.stringify(oldDetails) !== JSON.stringify(newDetails)) {
+      setForm(next);
+      return;
+    }
+    // A routing approval or undo may refresh coverage while this form has unsaved edits.
+    const removed = coverageDifference(before, after);
+    const added = coverageDifference(after, before);
+    if (removed.length || added.length) {
+      setForm(draft => ({
+        ...draft,
+        coverageLocations: mergeCoverageLocations(coverageDifference(draft.coverageLocations, removed), added),
+      }));
+    }
   }, [agent]);
 
   useEffect(() => {
@@ -464,7 +414,7 @@ export function AgentAdminEditor({ agent, variant = 'standalone', className, onS
         },
         states: payload.statesLicensed.join(', '),
         coverageDescription: '',
-        coverageLocations: mergeCoverageLocations([], payload.coverageLocations),
+        coverageLocations: initialCoverageLocations(payload.coverageLocations, payload.coverageAreas),
         specialties: payload.specialties,
         languages: payload.languages,
         ahaDesignation: payload.ahaDesignation ?? '',

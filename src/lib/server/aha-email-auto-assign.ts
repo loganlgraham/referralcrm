@@ -1,14 +1,14 @@
 import { waitUntil } from '@vercel/functions';
 import { Types } from 'mongoose';
 
-import { resolveVerifiedAgentMapping, type AgentFubMapping } from '@/lib/fub/fub-send-policy';
-import { compareRecommendations, type AgentRecommendation } from '@/lib/recommendations/agent-policy';
+import { resolveVerifiedAgentMapping } from '@/lib/fub/fub-send-policy';
+import { AHA_ROUTING_VERSION } from '@/lib/routing-preview/scoring';
 import { logReferralActivity } from '@/lib/server/activities';
 import { dueTimeDenver } from '@/lib/server/admin-task-reconciler';
-import { buildAgentRecommendations } from '@/lib/server/agent-recommendations';
+import { buildAhaRouting } from '@/lib/server/aha-routing';
 import { readAhaAutoAssignOwner } from '@/lib/server/aha-auto-assign-settings';
 import { liveFubEnabled } from '@/lib/server/live-fub-handoff';
-import { readAhaAgentMappings, sendAutoAssignedAha } from '@/lib/server/mock-fub-send';
+import { sendAutoAssignedAha } from '@/lib/server/mock-fub-send';
 import { createAdminNotifications } from '@/lib/server/notifications';
 import { AdminTask } from '@/models/admin-task';
 import { Agent } from '@/models/agent';
@@ -19,15 +19,6 @@ type Handoff = Parameters<typeof sendAutoAssignedAha>[0] & { borrowerName: strin
 
 function manual(reason: string): Assignment {
   return { paired: false, message: `Assign manually. ${reason}` };
-}
-
-function bestLinkedAgent(recommendations: AgentRecommendation[], links: AgentFubMapping[]) {
-  const eligible = recommendations.filter(agent => agent.adequateHistory).sort(compareRecommendations);
-  for (const agent of eligible) {
-    const mapping = resolveVerifiedAgentMapping(links, agent.agentId);
-    if (mapping.state === 'ready') return { agent, fubUserId: mapping.fubUserId };
-  }
-  return null;
 }
 
 function reportError(referralId: string, action: string, error: unknown) {
@@ -54,19 +45,17 @@ export async function autoAssignAhaEmail(
       return manual('Check the client name and contact information.');
     }
 
-    const [ranking, links] = await Promise.all([
-      buildAgentRecommendations({ referral, mcOverride: undefined, zipOverride: null, fubPermitted: false, autoAssignAha: true }),
-      readAhaAgentMappings(),
-    ]);
+    const { ranking, comparison, mappings } = await buildAhaRouting(referral);
     if (ranking.state !== 'ready' || ranking.provisional) {
       return manual('No eligible AHA agent has enough referral history.');
     }
-    const match = bestLinkedAgent(ranking.recommendations, links);
-    if (!match) {
+    const agent = ranking.recommendations.find(entry => entry.agentId === comparison.suggestedId);
+    const mapping = agent && resolveVerifiedAgentMapping(mappings, agent.agentId);
+    if (!agent || mapping?.state !== 'ready') {
       return manual('No eligible AHA agent has a verified Follow Up Boss account.');
     }
 
-    const { agent, fubUserId } = match;
+    const { fubUserId } = mapping;
     const agentId = new Types.ObjectId(agent.agentId);
     const [stillEligible, currentOwner] = await Promise.all([
       Agent.exists({ _id: agentId, ahaDesignation: 'AHA', active: { $ne: false } }),
@@ -91,7 +80,7 @@ export async function autoAssignAhaEmail(
         status: 'Paired', [`${side}Status`]: 'Paired', statusLastUpdated: now,
         'sla.lastPairedAt': now, 'sla.timeToAssignmentHours': 0,
         agentSuggestion: {
-          status: 'applied', agentId, agentName: agent.name, policyVersion: ranking.policyVersion,
+          status: 'applied', agentId, agentName: agent.name, policyVersion: AHA_ROUTING_VERSION,
           // Agents and MCs can read this snapshot. Keep performance metrics in the staff-only panel.
           reasons: [], provisional: false, updatedAt: now,
         },

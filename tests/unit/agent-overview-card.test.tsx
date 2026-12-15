@@ -67,6 +67,28 @@ describe('AgentOverviewCard pills', () => {
     expect(screen.getByText('This Month · Rank #3')).toBeInTheDocument();
   });
 
+  it('reveals every area beyond the first ten and finds cities that share a ZIP', () => {
+    const coverageLocations = Array.from({ length: 93 }, (_, i) => ({
+      label: 'Example ' + i, zipCodes: [String(81000 + i)],
+    }));
+    coverageLocations.push({ label: 'Edgewater', zipCodes: ['80214'] }, { label: 'Lakewood', zipCodes: ['80214'] });
+    render(<AgentOverviewCard agent={{ ...baseAgent, coverageLocations }} isAdmin />);
+    const toggle = screen.getByRole('button', { name: '95 areas · 94 ZIPs' });
+    expect(toggle).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(toggle);
+    const search = screen.getByLabelText('Search areas by city or ZIP');
+    fireEvent.change(search, { target: { value: '80214' } });
+    expect(screen.getByText('2 of 95 shown')).toBeInTheDocument();
+    expect(screen.getByText('Lakewood')).toBeInTheDocument();
+    expect(screen.getByText('Edgewater')).toBeInTheDocument();
+    fireEvent.change(search, { target: { value: 'edgewa' } });
+    expect(screen.getByText('1 of 95 shown')).toBeInTheDocument();
+    expect(screen.getByText('80214')).toBeInTheDocument();
+    expect(screen.queryByText('Lakewood')).toBeNull();
+    fireEvent.click(toggle);
+    expect(screen.queryByLabelText('Search areas by city or ZIP')).toBeNull();
+  });
+
   it('shows logged-on date when timestamp is available', () => {
     render(
       <AgentOverviewCard
