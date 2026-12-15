@@ -36,6 +36,7 @@ import { buildReferralLink } from '@/lib/referral-links';
 import { resolveTerminationSnapshotUpdate } from '@/lib/server/terminated-deal-fee';
 import { dealStatusToDisplay } from '@/lib/format-notification-content';
 import { createAdminNotifications } from '@/lib/server/notifications';
+import { notifyAdminsOfReferralStatus } from '@/lib/server/referral-status-notification';
 import { mapDealStatusToReferralStatus } from '@/lib/server/referral-deal-status-mapper';
 import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { type DealStatus } from '@/constants/deals';
@@ -1150,6 +1151,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         channel: 'status',
         content: `Status changed from ${previousReferralStatus ?? 'Unknown'} to ${referralForCreate.status}`,
       });
+    }
+
+    // The deal form saves here first, so the subsequent status request sees an existing contract.
+    if (!isOutsideAgent && parsed.data.status === 'under_contract') {
+      await notifyAdminsOfReferralStatus(referralForCreate, session.user, previousReferralStatus, resolvedSide);
     }
   }
 

@@ -19,7 +19,7 @@ import { dealStatusToDisplay } from '@/lib/format-notification-content';
 import { inferStateFromPostalCode } from '@/utils/location';
 import { recordContactTiming } from '@/lib/server/contact-timing';
 import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
-import { createAdminNotifications } from '@/lib/server/notifications';
+import { notifyAdminsOfReferralStatus } from '@/lib/server/referral-status-notification';
 import { maybeNotifyAdminsOnUpdateRequestResponse } from '@/lib/server/update-request-response';
 import { hasAhaOosAgentAttached } from '@/lib/server/auto-update-reminders';
 import { generateAndReconcileAdminTasks } from '@/lib/server/admin-task-reconciler';
@@ -775,6 +775,11 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
     });
   }
 
+  if (shouldPersistReferralStatus) {
+    const newContract = nextStatus === 'Under Contract' && (createdDeal !== null || previousSideStatus !== nextStatus);
+    await notifyAdminsOfReferralStatus(referral, session.user, previousStatus, newContract ? requestSide : undefined);
+  }
+
   if (shouldPersistReferralStatus && previousStatus !== referral.status) {
     await logReferralActivity({
       referralId: referral._id,
@@ -783,26 +788,6 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       channel: 'status',
       content: `Status changed from ${previousStatus} to ${referral.status}`,
     });
-
-    const transitionedToUnderContract =
-      referral.status === 'Under Contract' && previousStatus !== 'Under Contract';
-
-    if (
-      session.user.role === 'agent' ||
-      session.user.role === 'mc' ||
-      transitionedToUnderContract
-    ) {
-      const actorName = session.user.name || session.user.email || 'A team member';
-      const borrowerName = referral.borrower?.name || 'a referral';
-      await createAdminNotifications({
-        type: 'status_change',
-        referralId: referral._id,
-        borrowerName,
-        actorRole: session.user.role,
-        actorName,
-        content: `${actorName} changed status from ${previousStatus} to ${referral.status} for ${borrowerName}`,
-      });
-    }
 
     // Check if this agent action should trigger an update request response notification
     if (session.user.role === 'agent') {
