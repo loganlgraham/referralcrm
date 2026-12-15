@@ -38,6 +38,12 @@ it('resolves the exact title and reserves the fresh catalog start across all ref
     .toBeLessThan((startFubAutomation as jest.Mock).mock.invocationCallOrder[0]);
 });
 
+it('records the owner who authorized automation but attributes automatic activity to the system', async () => {
+  await ensureFubAuditPlaybook({ ...input, activityRole: 'system' });
+  expect(FubAutomationStart.create).toHaveBeenCalledWith(expect.objectContaining({ actorId: input.actorId }));
+  expect(logReferralActivity).toHaveBeenCalledWith(expect.objectContaining({ actorRole: 'system', actorId: undefined }));
+});
+
 it.each(['running', 'paused', 'completed', 'stopped', 'canceled'])('preserves an existing %s enrollment without restarting', async status => {
   (readFubAutomations as jest.Mock).mockResolvedValue({ personId: 123, enrollments: [{ ...enrollment, status }], choices: [choice] });
   await expect(ensureFubAuditPlaybook(input)).resolves.toMatchObject({ enrollmentId: 91, status, alreadyStarted: true });

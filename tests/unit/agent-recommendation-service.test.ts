@@ -37,10 +37,10 @@ async function closedDeal(agentId: Types.ObjectId, payment: Record<string, unkno
   await Payment.collection.insertOne({ referralId, agentId, side: 'buy', status: 'paid', propertyPostalCode: '80107', ...payment });
 }
 
-function recommendations(bucket: 'AHA' | 'AHA_OOS', zips: string[] = ['80107']) {
+function recommendations(bucket: 'AHA' | 'AHA_OOS', zips: string[] = ['80107'], autoAssignAha = false) {
   return buildAgentRecommendations({
     referral: { _id: currentId, org: 'AHA', ahaBucket: bucket, lookingInZips: zips },
-    zipOverride: null, mcOverride: undefined, fubPermitted: false, now,
+    zipOverride: null, mcOverride: undefined, fubPermitted: false, now, autoAssignAha,
   });
 }
 
@@ -89,4 +89,20 @@ it('ignores AHA ZIPs and excludes Adam, Kristen, inactive agents, and other netw
     expect(result.recommendations.map((entry) => entry.agentId)).toEqual([String(allowed)]);
     expect(result.recommendations[0].factors.zip.applicable).toBe(false);
   }
+});
+
+it('ranks the full eligible pool for AHA auto-assignment and keeps the preview limit separate', async () => {
+  const agents = await Promise.all(Array.from({ length: 26 }, (_, index) => candidate(`Agent ${index}`, { ahaDesignation: 'AHA' })));
+  await closedDeal(agents[0], { usedAfcAtClosing: true }, { createdAt: now });
+  await candidate('Inactive', { ahaDesignation: 'AHA', active: false });
+  await candidate('Out of state', { zipCoverage: ['80107'] });
+  const result = await recommendations('AHA', [], true);
+  expect(result.policyVersion).toBe('aha-auto-assign-v1');
+  expect(result.recommendations).toHaveLength(26);
+  expect(result.recommendations.find((entry) => entry.agentId === String(agents[0]))?.factors.usedAfc)
+    .toMatchObject({ applicable: false, trials: 0 });
+  const preview = await recommendations('AHA');
+  expect(preview.policyVersion).not.toBe(result.policyVersion);
+  expect(preview.recommendations).toHaveLength(25);
+  expect((await recommendations('AHA_OOS', ['80107'], true)).state).toBe('not_applicable');
 });

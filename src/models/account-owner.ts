@@ -15,6 +15,11 @@ const accountOwnerSchema = new Schema(
   {
     key: { type: String, required: true, unique: true },
     ownerUserId: { type: Schema.Types.ObjectId, ref: 'User', required: true },
+    ahaAutoAssign: {
+      enabled: { type: Boolean, default: false },
+      changedBy: { type: Schema.Types.ObjectId, ref: 'User' },
+      changedAt: Date,
+    },
     audit: { type: [ownerAuditSchema], default: [] },
   },
   { timestamps: true },

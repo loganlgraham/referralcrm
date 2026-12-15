@@ -19,6 +19,12 @@ export const AGENT_RECOMMENDATION_POLICY = {
   fubMinComparableAgents: 3,
 } as const;
 
+/** Keep the relative performance and workload weights. AHA routing ignores geography and lender choice. */
+export const AHA_AUTO_ASSIGN_POLICY = {
+  version: 'aha-auto-assign-v1',
+  weights: { mc: 30 / 80, overall: 20 / 80, contract: 15 / 80, workload: 15 / 80, zip: 0, usedAfc: 0 },
+} as const;
+
 export const DRAFT_WORKLOAD_STAGE_WEIGHTS = {
   'New Lead': 1,
   Paired: 2,

@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import { Button } from '@/components/ui/button';
 import { FieldGrid, FieldGroup, FieldLabel } from '@/components/ui/field-group';
 import { Input } from '@/components/ui/input';
+import { AhaAutoAssignSettings } from '@/components/forms/aha-auto-assign-settings';
 import { FubAccessSettings } from '@/components/forms/fub-access-settings';
 import { DashboardReportBuilder } from '@/components/forms/dashboard-report-builder';
 import { PageHeader } from '@/components/ui/page-header';
@@ -77,9 +78,10 @@ export function SettingsForm() {
       <PageHeader
         eyebrow="Administration"
         title="Settings"
-        description="Manage referral fees, FUB access, reports, and exports."
+        description="Manage lead assignment, referral fees, FUB access, reports, and exports."
       />
 
+      <AhaAutoAssignSettings />
       <FubAccessSettings />
 
       <form onSubmit={handleSubmit}>

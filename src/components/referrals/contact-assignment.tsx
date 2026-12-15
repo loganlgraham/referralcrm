@@ -89,7 +89,7 @@ interface Props {
   /** Shown under the empty/pending state (e.g. agent waiting on MC pairing). */
   pendingHelper?: string;
   preferredMcAgentId?: string | null;
-  /** Intake auto-suggest metadata for the buy-side agent slot. */
+  /** Intake selection metadata for the assigned agent. */
   selectionSource?: 'auto' | 'manual' | null;
   suggestion?: AgentSuggestionDisplay | null;
 }
@@ -273,7 +273,7 @@ export function ContactAssignment({
                 )}
                 <CopyButton value={formattedContact.name} label="Copy name" />
                 {type === 'agent' && selectionSource === 'auto' ? (
-                  <span className={metaPillClasses}>Auto-suggested</span>
+                  <span className={metaPillClasses}>Auto-assigned</span>
                 ) : null}
               </div>
               {type === 'agent' && selectionSource === 'auto' && suggestion?.reasons && suggestion.reasons.length > 0 ? (

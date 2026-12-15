@@ -1,5 +1,6 @@
 import {
   AGENT_RECOMMENDATION_POLICY,
+  AHA_AUTO_ASSIGN_POLICY,
   compareRecommendations,
   deriveAgentOutcomes,
   fubAdjustments,
@@ -594,6 +595,32 @@ describe('scoring', () => {
     const weights = Object.values(AGENT_RECOMMENDATION_POLICY.weights);
     expect(weights.reduce((sum, weight) => sum + weight, 0)).toBeCloseTo(1, 10);
     expect(Math.max(...weights)).toBe(AGENT_RECOMMENDATION_POLICY.weights.mc);
+  });
+
+  it('ignores lender choice in AHA auto-assignment scores, ties and reasons', () => {
+    const history = ['a', 'b'].flatMap((id) =>
+      Array.from({ length: 5 }, () => ({ ...closed({ agentId: id, usedAfcAtClosing: id === 'b' }), assignedAgentId: id })),
+    );
+    const input = {
+      candidates: [agent('b'), agent('a')],
+      outcomes: deriveAgentOutcomes(history, NOW),
+      activeCounts: new Map<string, number>(),
+      mcId: null,
+      zips: [],
+      fub: noFub(['a', 'b']),
+    };
+    expect(rankAgents(input).ranked[0].agentId).toBe('b');
+    const { weights } = AHA_AUTO_ASSIGN_POLICY;
+    const result = rankAgents({ ...input, weights });
+    expect(result.ranked.map(({ agentId, score }) => [agentId, score])).toEqual([['a', 50], ['b', 50]]);
+    for (const entry of result.ranked) {
+      expect(entry.adequateHistory).toBe(true);
+      expect(entry.factors.usedAfc).toMatchObject({ applicable: false, trials: 0 });
+      expect(entry.reasons.join(' ')).not.toContain('AFC');
+    }
+    const measured = rankAgents({ ...input, weights, activeCounts: new Map([['a', 9], ['b', 1]]) });
+    expect(measured.ranked[0].agentId).toBe('b');
+    expect(measured.ranked[0].score).toBeGreaterThan(50);
   });
 });
 

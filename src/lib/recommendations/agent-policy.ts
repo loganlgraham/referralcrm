@@ -3,9 +3,10 @@ import { zipsWithinMiles } from '@/lib/recommendations/nearby-zips';
 import { normalizeStateInput, zipToState } from '@/utils/location';
 
 import { AGENT_RECOMMENDATION_POLICY, DRAFT_WORKLOAD_STAGE_WEIGHTS } from '@/lib/recommendations/agent-policy-config';
-export { AGENT_RECOMMENDATION_POLICY, DRAFT_WORKLOAD_STAGE_WEIGHTS } from '@/lib/recommendations/agent-policy-config';
+export { AGENT_RECOMMENDATION_POLICY, AHA_AUTO_ASSIGN_POLICY, DRAFT_WORKLOAD_STAGE_WEIGHTS } from '@/lib/recommendations/agent-policy-config';
 
 export type FactorKey = keyof typeof AGENT_RECOMMENDATION_POLICY.weights;
+type FactorWeights = Readonly<Record<FactorKey, number>>;
 export type RateFactorKey = Exclude<FactorKey, 'workload'>;
 export type AhaBucket = 'AHA' | 'AHA_OOS';
 export type EvidenceStrength = 'Strong' | 'Moderate' | 'Limited';
@@ -511,6 +512,7 @@ export function fubAdjustments(
 export function rankAgents(input: {
   candidates: readonly CandidateAgent[];
   outcomes: readonly AgentOutcome[];
+  weights?: FactorWeights;
   /**
    * Measured draft workload. Only agents present in the map have a
    * known workload; missing entries score the neutral 50 and are not treated
@@ -523,6 +525,7 @@ export function rankAgents(input: {
   prioritizeGeography?: boolean;
   fub: ReadonlyMap<string, FubAdjustment>;
 }): { ranked: AgentRecommendation[]; baselines: Record<RateFactorKey, number>; workloadMedian: number; provisional: boolean } {
+  const weights = input.weights ?? AGENT_RECOMMENDATION_POLICY.weights;
   const target = new Set(input.zips);
   const nearby = new Set(input.nearbyZips ?? []);
   const byAgent = new Map<string, AgentOutcome[]>();
@@ -533,7 +536,7 @@ export function rankAgents(input: {
     const resolved = rows.filter((row) => row.outcome === 'closed' || row.outcome === 'not_closed');
     const count = (list: AgentOutcome[]): Tally => ({ successes: list.filter((row) => row.outcome === 'closed').length, trials: list.length });
     const contractRows = rows.filter((row) => row.contract !== 'excluded');
-    const answers = rows.flatMap((row) => row.afcAnswers);
+    const answers = weights.usedAfc > 0 ? rows.flatMap((row) => row.afcAnswers) : [];
     const afc = answers.filter((answer): answer is boolean => answer !== null);
     const unknownLossReasons = rows.filter((row) => row.excludedBecause === 'unknown_loss_reason').length;
     const missingOutcomes = rows.filter((row) => row.excludedBecause === 'unknown_loss_reason' || row.excludedBecause === 'closed_without_record').length;
@@ -571,7 +574,6 @@ export function rankAgents(input: {
     .filter((agent) => input.activeCounts.has(agent.id))
     .map((agent) => normalizeWorkload(input.activeCounts.get(agent.id)).weightedActive);
   const workloadMedian = median(knownLoads);
-  const weights = AGENT_RECOMMENDATION_POLICY.weights;
 
   const scored = tallies.map((t) => {
     const known = input.activeCounts.has(t.agent.id);
@@ -581,7 +583,7 @@ export function rankAgents(input: {
       overall: rate(t.overall, baselines.overall, true),
       contract: rate(t.contract, baselines.contract, t.contractApplicable),
       zip: rate(t.zip, baselines.zip, target.size > 0),
-      usedAfc: rate(t.usedAfc, baselines.usedAfc, true),
+      usedAfc: rate(t.usedAfc, baselines.usedAfc, weights.usedAfc > 0),
       workload: {
         active: workload.active,
         weightedActive: workload.weightedActive,
@@ -633,7 +635,7 @@ export function rankAgents(input: {
   scored.sort((a, b) => (geography.get(a.agentId) ?? 0) - (geography.get(b.agentId) ?? 0) || compareRecommendations(a, b));
   scored.forEach((entry, index) => {
     entry.rank = index + 1;
-    entry.reasons = buildReasons(entry, input.zips);
+    entry.reasons = buildReasons(entry, input.zips, weights);
     if (input.prioritizeGeography) {
       const match = geography.get(entry.agentId);
       const reason = match === 0 ? 'Closed a deal in a looking-in ZIP'
@@ -676,8 +678,7 @@ function plural(count: number, word: string): string {
   return `${count} ${word}${count === 1 ? '' : 's'}`;
 }
 
-function buildReasons(entry: AgentRecommendation, zips: readonly string[]): string[] {
-  const weights = AGENT_RECOMMENDATION_POLICY.weights;
+function buildReasons(entry: AgentRecommendation, zips: readonly string[], weights: FactorWeights): string[] {
   const { mc, overall, contract, zip, usedAfc, workload } = entry.factors;
   const candidates: { lift: number; text: string }[] = [];
   const contractCountReason = !contract.applicable && contract.successes > 0

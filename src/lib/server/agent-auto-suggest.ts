@@ -36,7 +36,7 @@ export type AutoSuggestResult =
   | { outcome: 'none'; reason: string }
   | { outcome: 'skipped'; reason: string };
 
-/** Hosted Vercel previews and non-fixture DBs share real data — never persist auto-assign there. */
+/** Draft suggestions are fixture-only. Live AHA email assignment uses its own policy and owner setting. */
 export function canPersistAutoAgentAssignment(
   env: AutoSuggestEnv = process.env as AutoSuggestEnv,
   connection: FixtureConnectionIdentity = currentFixtureConnectionIdentity(),
@@ -222,6 +222,10 @@ export async function refreshAgentSuggestion(referralId: string): Promise<AutoSu
   const bucket = referralWorkflowRoute(referral);
   if (!bucket) return { outcome: 'skipped', reason: 'no_bucket' };
 
+  // A draft refresh must never replace the recorded automatic selection, even
+  // if an intake worker finishes pairing while the draft is being computed.
+  if (referral.agentSelectionSource === 'auto') return { outcome: 'skipped', reason: 'already_assigned' };
+  const refreshFilter = { _id: referral._id, agentSelectionSource: { $ne: 'auto' } };
   const ranked = await buildAgentRecommendations({
     referral: {
       _id: referral._id,
@@ -239,10 +243,10 @@ export async function refreshAgentSuggestion(referralId: string): Promise<AutoSu
   const top = isValidAutoSuggestion(ranked);
   const assigned = hasAssignedAgent(referral);
 
-  // Already selected (auto or manual): refresh suggestion metadata only.
+  // A manual assignment stays in place. Refresh suggestion metadata only.
   if (assigned) {
     await Referral.updateOne(
-      { _id: referral._id },
+      refreshFilter,
       {
         $set: {
           agentSuggestion: suggestionSnapshot({
@@ -260,7 +264,7 @@ export async function refreshAgentSuggestion(referralId: string): Promise<AutoSu
   // Empty slots: only auto-apply when the fixture/local gate allows.
   if (!canPersistAutoAgentAssignment()) {
     await Referral.updateOne(
-      { _id: referral._id },
+      refreshFilter,
       {
         $set: {
           agentSuggestion: suggestionSnapshot({

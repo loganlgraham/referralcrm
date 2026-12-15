@@ -128,6 +128,14 @@ it('preserves an explicitly reported automation access restriction from the trus
   });
 });
 
+it('requires confirmation that the intended agent received a new AHA lead', async () => {
+  const input = { personId: 123, fubUserId: 72, assignedLenderId: 6, tags: ['AFCLead'], operationKey: 'assign' };
+  global.fetch = jest.fn(async () => Response.json({ assignedUserId: 71, assignedLenderId: 6, tags: input.tags }));
+  await expect(createLiveFubClient(72).assignAgent(input)).rejects.toMatchObject({
+    code: 'fub_assignment_unconfirmed', certainty: 'ambiguous',
+  });
+});
+
 it('requires confirmation of the lender as well as both OOS tags', async () => {
   const input = { personId: 123, fubUserId: 72, assignedLenderId: 6, tags: ['OOS Referral', 'AFCLead'], operationKey: 'assign' };
   global.fetch = jest.fn(async () => Response.json({ assignedUserId: 72, tags: input.tags }));

@@ -12,6 +12,7 @@ import { extractFubMcTag } from '@/lib/fub/mc-tag';
 import { Types } from 'mongoose';
 import type { Session } from 'next-auth';
 import { authorizeFubViewer } from '@/lib/server/intelligence-viewer';
+import { readAhaAutoAssignOwner } from '@/lib/server/aha-auto-assign-settings';
 import type { PairedHandoff } from '@/lib/fub/paired-handoff';
 
 import {
@@ -198,7 +199,7 @@ async function readHandoffData(referralId: string, live: boolean): Promise<Hando
         'borrower inboundEmail endorser clientType preApprovalAmountCents estPurchasePriceCents propertyAddress propertyCity propertyState propertyPostalCode initialNotes notes timeline lender source loanFileNumber lookingInZip lookingInZips borrowerCurrentAddress loanType stageOnTransfer org origin ahaBucket assignedAgent buySideAgent sellSideAgent agentSelectionSource status buyStatus sellStatus deletedAt',
       )
       .populate('lender', 'name email phone')
-      .populate('assignedAgent buySideAgent sellSideAgent', 'name email phone ahaDesignation')
+      .populate('assignedAgent buySideAgent sellSideAgent', 'name email phone ahaDesignation active')
       .lean<Record<string, any> | null>(),
     IntelligenceLink.findOne({
       organization: 'AHA', fubAccountId: VERIFIED_FUB_ACCOUNT_ID, referralId: id, participantKey: 'borrower',
@@ -226,6 +227,11 @@ async function resolveDestination(useCoordinator: boolean, selectedAgentId: stri
     return resolveOosFubMapping([{ id: KRISTEN_FUB_BROKER_ID, name: AHA_OOS_FUB_ASSIGNEE }]);
   }
 
+  return resolveVerifiedAgentMapping(await readAhaAgentMappings(), selectedAgentId);
+}
+
+/** Read the whole account so an ID claimed by a second agent is never treated as verified. */
+export async function readAhaAgentMappings() {
   const links = await IntelligenceAgentLink.find({
     organization: 'AHA',
     fubAccountId: VERIFIED_FUB_ACCOUNT_ID,
@@ -241,21 +247,18 @@ async function resolveDestination(useCoordinator: boolean, selectedAgentId: stri
         }>;
       }>
     >();
-  return resolveVerifiedAgentMapping(
-    links.map((link) => {
-      const latestAudit = link.audit?.at(-1);
-      return {
-        agentId: String(link.agentId),
-        fubUserId: Number(link.fubUserId),
-        auditedFubUserId:
-          (latestAudit?.action === 'link' || latestAudit?.action === 'correct') &&
-          Number.isSafeInteger(latestAudit.nextPersonId)
-            ? (latestAudit.nextPersonId ?? null)
-            : null,
-      };
-    }),
-    selectedAgentId,
-  );
+  return links.map((link) => {
+    const latestAudit = link.audit?.at(-1);
+    return {
+      agentId: String(link.agentId),
+      fubUserId: Number(link.fubUserId),
+      auditedFubUserId:
+        (latestAudit?.action === 'link' || latestAudit?.action === 'correct') &&
+        Number.isSafeInteger(latestAudit.nextPersonId)
+          ? (latestAudit.nextPersonId ?? null)
+          : null,
+    };
+  });
 }
 
 function designationPreview({ referralId, referral, customerLink }: HandoffContext): MockFubApprovalPreview {
@@ -422,7 +425,7 @@ export async function readMockFubApprovalPreview(input: {
   const { attempt, customerLink, referral } = context;
   // The send journal may finish just before its customer link is written.
   const recentlyCompleted = attempt?.completedAt && Date.now() - new Date(attempt.completedAt).getTime() < 60_000;
-  const intakeInProgress = attempt?.initiatedBy === 'inbound_email' && !attempt.intakeFinishedAt &&
+  const intakeInProgress = attempt?.initiatedBy === 'inbound_email' && attempt.earlyRoute === 'AHA_OOS' && !attempt.intakeFinishedAt &&
     (attempt.status === 'running' || attempt.status === 'pending' || (recentlyCompleted && attempt.status === 'success' && !customerLink));
   if (intakeInProgress && attempt?.status === 'success' && fubReferralRoute(referral) !== 'AHA') {
     return { ok: true, preview: {
@@ -516,7 +519,10 @@ function fixtureBehavior(referralId: string): MockFubBehavior | undefined {
   };
 }
 
-function auditStarter(baseClient: MockFubClient, live: boolean, referralId: string, actorId: string, selectedAgentId: string | null) {
+function auditStarter(
+  baseClient: MockFubClient, live: boolean, referralId: string, actorId: string,
+  selectedAgentId: string | null, activityRole?: 'system' | 'admin',
+) {
   return async (operation: { personId: number; operationKey: string }) => {
     // Sending notes can take several seconds. Recheck the routed side before
     // enrolling, including when resuming a previously failed automation step.
@@ -529,7 +535,7 @@ function auditStarter(baseClient: MockFubClient, live: boolean, referralId: stri
       return { skipped: true as const, reason: 'no_longer_eligible' };
     }
     if (live) return ensureFubAuditPlaybook({
-      personId: operation.personId, referralId, actorId,
+      personId: operation.personId, referralId, actorId, activityRole,
     });
     if (!baseClient.startAuditPlaybook) throw new Error('Fixture automation is unavailable.');
     return baseClient.startAuditPlaybook(operation);
@@ -639,16 +645,51 @@ export async function sendNewOosIntakeToFub(input: { referralId: string; message
   }
 }
 
+/** The owner's switch authorizes one initial send, never a retry, transfer or designation change. */
+export async function sendAutoAssignedAha(input: {
+  referralId: string;
+  ownerId: string;
+  messageId: string;
+  agentId: string;
+  fubUserId: number;
+}): Promise<MockFubApprovalServiceResult> {
+  const changed = () => serviceError(409, 'approval_changed', 'Review the automatic assignment and Follow Up Boss account on the referral.');
+  if (!liveFubEnabled()) return changed();
+  const context = await loadHandoffContext(input.referralId, input.ownerId);
+  if ('ok' in context) return context;
+  const { referral, attempt, customerLink } = context;
+  const email = referral.inboundEmail;
+  const agent = routingAgent<{ active?: boolean }>(referral);
+  if (attempt || customerLink || referral.origin !== 'admin' || referral.org !== 'AHA' ||
+      referral.ahaBucket !== 'AHA' || email?.channel !== 'AHA' ||
+      email.messageId !== input.messageId || referral.agentSelectionSource !== 'auto' ||
+      handoffStage(referral) !== 'Paired' || fubReferralRoute(referral) !== 'AHA' ||
+      populatedId(agent) !== input.agentId || agent?.active === false ||
+      await readAhaAutoAssignOwner(email.receivedAt) !== input.ownerId) return changed();
+  const loaded = await prepareApproval(context);
+  if ('ok' in loaded) return loaded;
+  if (loaded.fubUserId !== input.fubUserId) return changed();
+  return sendInitialHandoff(context, loaded, approvalFingerprint(loaded), input.ownerId, 'system');
+}
+
 async function sendInitialHandoff(
   context: HandoffContext,
   loaded: LoadedApproval,
   approvalKey: string,
   actorId: string | null,
+  activityRole?: 'system' | 'admin',
 ): Promise<MockFubApprovalServiceResult> {
   const { referral } = context;
   const live = liveFubEnabled();
-  const automatic = actorId === null || context.attempt?.initiatedBy === 'inbound_email';
-  if (automatic && (loaded.earlyRoute !== 'AHA_OOS' || loaded.fubUserId !== KRISTEN_FUB_BROKER_ID ||
+  const automaticAha = activityRole === 'system' || (context.attempt?.initiatedBy === 'inbound_email' &&
+    context.attempt.route === 'AHA' && !context.attempt.earlyRoute);
+  const automaticOos = actorId === null || (!automaticAha && context.attempt?.initiatedBy === 'inbound_email');
+  const automatic = automaticAha || automaticOos;
+  if (automaticAha && (actorId === null || loaded.route !== 'AHA' || loaded.earlyRoute ||
+      !loaded.selectedAgentId || !loaded.inboundMessageId)) {
+    return serviceError(409, 'approval_changed', 'Review this AHA referral before sending.');
+  }
+  if (automaticOos && (loaded.earlyRoute !== 'AHA_OOS' || loaded.fubUserId !== KRISTEN_FUB_BROKER_ID ||
       loaded.selectedAgentId || loaded.startAuditPlaybook || !loaded.inboundMessageId)) {
     return serviceError(409, 'approval_changed', 'Review this OOS referral before sending.');
   }
@@ -709,7 +750,7 @@ async function sendInitialHandoff(
       return baseClient.resolveCustomer(operation);
     },
     populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
-      const intake = automatic || Object.keys(operation.fields).length ? await originalIntake() : null;
+      const intake = automaticOos || Object.keys(operation.fields).length ? await originalIntake() : null;
       const mcTag = intake ? extractFubMcTag(intake.fields) : null;
       const populated = await baseClient.populateFields({
         ...operation,
@@ -719,7 +760,7 @@ async function sendInitialHandoff(
       // Only the verified intake acronym may be restored on a later pairing.
       return mcTag ? { ...populated, mcTag } : populated;
     },
-    startAuditPlaybook: actorId === null ? undefined : auditStarter(baseClient, live, loaded.referralId, actorId, loaded.selectedAgentId),
+    startAuditPlaybook: actorId === null ? undefined : auditStarter(baseClient, live, loaded.referralId, actorId, loaded.selectedAgentId, activityRole),
     addNote: async (operation: Parameters<typeof baseClient.addNote>[0]) => {
       if (live && operation.note.key === loaded.referralNotesSummary.key) {
         const clientName = [loaded.intakeFields.firstName, loaded.intakeFields.lastName]
@@ -742,6 +783,7 @@ async function sendInitialHandoff(
         earlyRoute: loaded.earlyRoute,
         consultantId: referral.lender?._id?.toString(),
         actorId,
+        ...(automatic ? { initiatedBy: 'inbound_email' as const } : {}),
         customer: { ...loaded.customer, firstName: loaded.customer.firstName || loaded.intakeFields.firstName || '', lastName: loaded.customer.lastName || loaded.intakeFields.lastName || '' },
         selectedAgentId: loaded.selectedAgentId,
         selectedAgentName: loaded.selectedAgentName,
@@ -783,7 +825,7 @@ async function sendInitialHandoff(
         fubPersonId: result.personId,
         audit: [
           {
-            ...(actorId === null
+            ...(actorId === null || activityRole === 'system'
               ? { actorId: null, initiatedBy: 'inbound_email' }
               : { actorId: new Types.ObjectId(actorId) }),
             at: new Date(),

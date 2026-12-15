@@ -23,6 +23,7 @@ export async function startReservedFubAutomation(input: {
   previousId: number;
   referralId: string;
   actorId: string;
+  activityRole?: 'system' | 'admin';
 }): Promise<{ personId: number; enrollment: FubEnrollment; auditIncomplete: boolean }> {
   const key = [input.accountId, input.personId, input.automationId, input.previousId].join(':');
   try {
@@ -59,8 +60,8 @@ export async function startReservedFubAutomation(input: {
     FubAutomationStart.updateOne({ _id: key }, { $set: { enrollmentId: result.enrollment.id } }),
     logReferralActivity({
       referralId: input.referralId,
-      actorRole: 'admin',
-      actorId: input.actorId,
+      actorRole: input.activityRole ?? 'admin',
+      actorId: input.activityRole === 'system' ? undefined : input.actorId,
       channel: 'update',
       content: 'Started FUB automation “' + result.enrollment.name + '”.',
     }),
@@ -80,6 +81,7 @@ export async function ensureFubAuditPlaybook(input: {
   personId: number;
   referralId: string;
   actorId: string;
+  activityRole?: 'system' | 'admin';
 }): Promise<FubAuditPlaybookResult> {
   let list: AutomationList;
   try {

@@ -107,7 +107,7 @@ export function TeamCard({
             onContactChange={
               primarySide === 'sell' ? onSellSideAgentContactChange : onBuySideAgentContactChange
             }
-            selectionSource={primarySide === 'buy' ? referral.agentSelectionSource ?? null : null}
+            selectionSource={referral.agentSelectionSource ?? null}
             suggestion={primarySide === 'buy' ? referral.agentSuggestion ?? null : null}
           />
         )}

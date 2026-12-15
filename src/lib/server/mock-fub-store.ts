@@ -77,7 +77,7 @@ export function createMongooseMockFubAttemptRepository(live = false): MockFubAtt
           fixtureRunId: input.fixtureRunId,
           referralId: new Types.ObjectId(input.referralId),
           approvalKey: input.approvalKey,
-          initiatedBy: input.actorId === null ? 'inbound_email' : 'admin',
+          initiatedBy: input.actorId === null ? 'inbound_email' : input.initiatedBy ?? 'admin',
           actorId: input.actorId === null ? null : new Types.ObjectId(input.actorId),
           customerName: input.customer.name.trim() || 'Unnamed referral',
           route: input.route,

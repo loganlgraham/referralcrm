@@ -17,6 +17,7 @@ export type MockFubApprovalInput = {
   referralId: string;
   approvalKey: string;
   actorId: string | null;
+  initiatedBy?: 'inbound_email' | 'admin';
   customer: {
     firstName: string;
     lastName: string;

@@ -221,7 +221,7 @@ function computeCycleKey(
   return formatInTimeZone(baseDate, SLA_TIME_ZONE, 'yyyy-MM');
 }
 
-function dueTimeDenver(date: Date): Date {
+export function dueTimeDenver(date: Date): Date {
   const dateStr = formatInTimeZone(date, SLA_TIME_ZONE, 'yyyy-MM-dd');
   const [y, m, d] = dateStr.split('-').map(Number);
   // 8 AM in Denver timezone

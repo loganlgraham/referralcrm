@@ -29,6 +29,7 @@ import {
 } from '@/lib/server/resend-webhook-signature';
 import { getReferralNotificationRecipients } from '@/lib/server/cc-recipients';
 import { applyIntakeAgentSuggestion, canPersistAutoAgentAssignment } from '@/lib/server/agent-auto-suggest';
+import { autoAssignAhaEmail } from '@/lib/server/aha-email-auto-assign';
 import { sendNewOosIntakeToFub } from '@/lib/server/mock-fub-send';
 
 // The background handoff shares the webhook's time budget, including the ordered notes.
@@ -1050,11 +1051,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
     };
     let referral;
+    let duplicateLoanNumber = false;
     try {
       referral = await Referral.create(referralData);
     } catch (error) {
       const duplicate = error as {code?: number; keyPattern?: Record<string, number>};
       if (duplicate.code !== 11000 || !duplicate.keyPattern?.loanFileNumber) throw error;
+      duplicateLoanNumber = true;
       const review = 'Verify the supplied loan number. Another referral already uses it.';
       missing.push('verified loan number');
       referral = await Referral.create({
@@ -1066,7 +1069,8 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     // Only the delivery that created this referral may start the push. Mixed AHA/OOS
     // recipients stay manual even when OOS is first in the original To list.
-    if (channelInfo.channel === 'AHA_OOS' && !recipientRoutes.some(route => route?.channel === 'AHA')) {
+    const mixedChannels = recipientRoutes.some(route => route.channel !== channelInfo.channel);
+    if (!mixedChannels && channelInfo.channel === 'AHA_OOS') {
       const referralId = referral._id.toString();
       const logFailure = () => console.error('Unable to complete the automatic OOS handoff to FUB.', { referralId });
       try {
@@ -1076,7 +1080,11 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       }
     }
 
+    const assignment = !mixedChannels && channelInfo.channel === 'AHA'
+      ? await autoAssignAhaEmail(referral, duplicateLoanNumber)
+      : null;
     const summaryFields = [
+      assignment?.message,
       missing.length ? `Please complete: ${missing.join(', ')}.` : null,
       attachments.length < email.attachmentNames.length ? 'One or more attachments need to be recovered from the original email.' : null,
       `Deal Type: ${clientType}`,
@@ -1117,7 +1125,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         borrowerName: borrowerName || 'New Referral',
         actorRole: 'System',
         actorName: 'Inbound Email Import',
-        content: `New inbound referral created for ${borrowerName || 'a new client'}.`
+        content: `New inbound referral created for ${borrowerName || 'a new client'}.${assignment ? ' ' + assignment.message : ''}`
       })
     ];
 
@@ -1135,6 +1143,15 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
       );
     }
 
+    if (assignment) {
+      activityPromises.push(logReferralActivity({
+        referralId: referral._id,
+        actorRole: 'system',
+        channel: assignment.paired ? 'status' : 'update',
+        content: assignment.message,
+      }));
+    }
+
     await Promise.allSettled(activityPromises);
 
     if (canPersistAutoAgentAssignment()) {
@@ -1145,7 +1162,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
 
     await generateAndReconcileAdminTasks({
       referralId: referral._id.toString(),
-      trigger: 'referral.created'
+      trigger: assignment?.paired ? 'referral.status_changed' : 'referral.created'
     }).catch((error) => {
       console.error('[Admin Tasks] Failed to reconcile tasks for inbound referral:', error);
     });

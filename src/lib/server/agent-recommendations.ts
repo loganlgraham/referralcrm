@@ -1,6 +1,7 @@
 import { Types } from 'mongoose';
 import {
   AGENT_RECOMMENDATION_POLICY,
+  AHA_AUTO_ASSIGN_POLICY,
   DRAFT_WORKLOAD_STAGE_WEIGHTS,
   deriveAgentOutcomes,
   fubAdjustments,
@@ -57,10 +58,12 @@ export async function buildAgentRecommendations(input: {
   mcOverride: string | null | undefined;
   zipOverride: string[] | null;
   fubPermitted: boolean;
+  /** Rank the full local AHA pool for automatic assignment using lender-neutral weights. */
+  autoAssignAha?: boolean;
   now?: Date;
 }): Promise<AgentRecommendationResponse> {
   const now = input.now ?? new Date();
-  const version = AGENT_RECOMMENDATION_POLICY.version;
+  const { version, weights } = input.autoAssignAha ? AHA_AUTO_ASSIGN_POLICY : AGENT_RECOMMENDATION_POLICY;
   const referralId = String(input.referral._id);
   const storedZips = [input.referral.lookingInZip, ...(input.referral.lookingInZips ?? [])]
     .filter((zip): zip is string => typeof zip === 'string' && ZIP.test(zip.trim()))
@@ -72,7 +75,9 @@ export async function buildAgentRecommendations(input: {
   // The AHA channel uses the entire AHA pool and no geographic scoring.
   const zips = bucket === 'AHA' ? [] : requestedZips;
 
-  if (input.referral.org !== 'AHA') return emptyRecommendationResponse('not_applicable', version);
+  if (input.referral.org !== 'AHA' || (input.autoAssignAha && bucket !== 'AHA')) {
+    return emptyRecommendationResponse('not_applicable', version);
+  }
 
   const [agentDocs, mcDoc] = await Promise.all([
     bucket
@@ -172,9 +177,10 @@ export async function buildAgentRecommendations(input: {
       buySideAgent?: IdLike;
       sellSideAgent?: IdLike;
     }[]>();
+  const paymentFields = 'referralId agentId side status agentAttribution usedAssignedAgent propertyPostalCode';
   const paymentDocs = historyDocs.length
     ? await Payment.find({ referralId: { $in: historyDocs.map((doc) => doc._id) } })
-        .select('referralId agentId side status agentAttribution usedAssignedAgent propertyPostalCode usedAfcAtClosing')
+        .select(input.autoAssignAha ? paymentFields : `${paymentFields} usedAfcAtClosing`)
         .lean<{ referralId: Types.ObjectId; agentId?: IdLike; side?: 'buy' | 'sell'; status?: string; agentAttribution?: string | null; usedAssignedAgent?: boolean; propertyPostalCode?: string | null; usedAfcAtClosing?: boolean | null }[]>()
     : [];
   const paymentsByReferral = new Map<string, HistoryReferral['payments']>();
@@ -226,11 +232,11 @@ export async function buildAgentRecommendations(input: {
   });
 
   const eligibleIdList = eligibility.eligible.map((agent) => agent.id);
-  const fubInput = AGENT_RECOMMENDATION_POLICY.fubContributionEnabled
+  const fubInput = !input.autoAssignAha && AGENT_RECOMMENDATION_POLICY.fubContributionEnabled
     ? await readFubActivity({ referralId, eligibleIds: eligibleIdList, permitted: input.fubPermitted })
     : PAUSED_FUB;
   const fub = fubAdjustments(eligibleIdList, fubInput.policy);
-  const result = rankAgents({ candidates: eligibility.eligible, outcomes, activeCounts, mcId: effectiveMcId, zips, nearbyZips, prioritizeGeography: bucket === 'AHA_OOS', fub });
+  const result = rankAgents({ candidates: eligibility.eligible, outcomes, activeCounts, mcId: effectiveMcId, zips, nearbyZips, prioritizeGeography: bucket === 'AHA_OOS', fub, weights });
   const adjustedAgents = result.ranked.filter((entry) => entry.fub.state === 'applied').length;
 
   return {
@@ -241,7 +247,7 @@ export async function buildAgentRecommendations(input: {
     provisional: result.provisional,
     generatedAt: now.toISOString(),
     inputs,
-    recommendations: result.ranked.slice(0, RETURNED_AGENTS),
+    recommendations: input.autoAssignAha ? result.ranked : result.ranked.slice(0, RETURNED_AGENTS),
     totals: {
       ...totalsBase,
       resolvedOutcomes: outcomes.filter((outcome) => outcome.outcome === 'closed' || outcome.outcome === 'not_closed').length,

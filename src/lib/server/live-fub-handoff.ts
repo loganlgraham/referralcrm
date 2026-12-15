@@ -124,7 +124,7 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
           throw new MockFubOperationError('ambiguous', 'fub_assignment_unconfirmed', 'Follow Up Boss did not confirm the current agent. Check the contact before retrying.');
         return result;
       }
-      if (input.earlyRoute && result.assignedUserId !== input.fubUserId) {
+      if (result.assignedUserId !== input.fubUserId) {
         throw new MockFubOperationError('ambiguous', 'fub_assignment_unconfirmed', 'Check the FUB agent before continuing.');
       }
       if (input.tags?.some((tag) => !result.tags?.includes(tag))) {
