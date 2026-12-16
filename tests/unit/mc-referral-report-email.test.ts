@@ -1,0 +1,173 @@
+/** @jest-environment node */
+import type { McReportEmailInput, McReportReferral } from '@/lib/mc-referral-report';
+import { buildMcReferralReportEmail } from '@/lib/server/mc-referral-report-email';
+
+const originalFetch = global.fetch;
+const originalKey = process.env.OPENAI_API_KEY;
+const now = new Date('2026-12-14T14:00:00Z');
+const since = new Date('2026-12-07T14:00:00Z');
+const recent = new Date('2026-12-14T01:00:00Z');
+const hidden = { content: 'Private note body', createdAt: recent, hiddenFromMc: true };
+const evidence = 'David asked for payment estimates at $425,000 and $445,000.';
+const request = 'David asked you to compare monthly payments at $425,000 and $445,000.';
+const summary = 'David narrowed his search to two homes in Parker.';
+const buyer: McReportReferral = {
+  id: '1',
+  borrower: 'David Martinez',
+  agent: { name: 'Amanda Wilson', email: 'amanda@example.com', phone: '+1 (720) 555-0138' },
+  stage: 'Active Lead',
+  closingDate: null,
+  updatedAt: recent,
+  changed: true,
+  notes: [
+    hidden,
+    { createdAt: recent, content: [
+      'David toured four homes in Parker and chose two. https://private.example.com',
+      evidence,
+      'CobwrFirst: Taylor', 'CobwrLast: Client', 'CobwrPhone: 720-555-0140',
+      'CobwrEmail: secret@example.com', 'Loan number: 01234567890',
+      'SSN 123-45-6789', 'Contact 1234 Main St', 'https://private.example.com',
+    ].join('\n') },
+  ],
+};
+const other: McReportReferral = {
+  ...buyer,
+  id: '2',
+  borrower: 'Nina & Chris',
+  changed: false,
+  updatedAt: new Date('2026-12-04T12:00:00Z'),
+  closingDate: new Date('2026-12-28T00:00:00Z'),
+  stage: 'Under Contract',
+  agent: { name: 'Laura Chen', email: 'laura@example.com', phone: '3035550123' },
+  notes: [{ content: 'Unchanged note', createdAt: recent }],
+};
+const input: McReportEmailInput = {
+  now, since, cadence: 'weekly', mcName: 'Chris Jones',
+  referrals: [buyer, other], metrics: { newReferrals: 5, newContracts: 3, closings: 2 },
+};
+const completion = (result: unknown, finish = 'stop') => Response.json({
+  choices: [{ finish_reason: finish, message: { content: JSON.stringify(result) } }],
+});
+
+beforeEach(() => {
+  process.env.OPENAI_API_KEY = 'test-key';
+  global.fetch = jest.fn();
+});
+
+afterEach(() => {
+  global.fetch = originalFetch;
+  if (originalKey === undefined) delete process.env.OPENAI_API_KEY;
+  else process.env.OPENAI_API_KEY = originalKey;
+});
+
+it('renders the approved activity, compact list, agent details and optional performance with no links', async () => {
+  (global.fetch as jest.Mock).mockResolvedValue(completion({ summary, request: request.replace(/,/g, ''), evidence }));
+  const { subject, html, text } = await buildMcReferralReportEmail(input);
+  expect(subject).toBe('Your weekly referral update | December 14, 2026');
+  expect(html).toContain('https://referrio.app/brand/email-wordmark.png');
+  expect(html).not.toMatch(/<a\b|<button|href=|mailto:|tel:|localhost|false|undefined/i);
+  expect(text).not.toMatch(/https?:|www\./i);
+  expect(html).toContain('Nina &amp; Chris');
+  expect(text).toContain('2 open referrals · 1 updated this week · 1 closing within 14 days');
+  expect(text).toContain(request);
+  expect(html).toContain('compare monthly payments at <strong>$425,000</strong>');
+  for (const body of [text, html]) {
+    expect(body).toContain('Good morning, Chris.');
+    expect(body).toContain('Dec 13');
+    expect(body).toContain('Active Lead');
+    expect(body).toContain(summary);
+    expect(body).toContain('Amanda Wilson');
+    expect(body).toContain('amanda@example.com');
+    expect(body).toContain('720-555-0138');
+    expect(body).toContain('Laura Chen');
+    expect(body).toContain('laura@example.com');
+    expect(body).toContain('303-555-0123');
+    expect(body.indexOf('Recent activity')).toBeLessThan(body.indexOf('No changes this week'));
+    expect(body.indexOf('No changes this week')).toBeLessThan(body.indexOf('Nina'));
+    expect(body).toContain('Closing Dec 28');
+    expect(body).toContain('Your month so far');
+    expect(body).toContain('Dec 1–14, 2026');
+    expect(body).not.toMatch(/Private note|Unchanged note|Cobwr|123-45|private\.example|012345/);
+  }
+  expect(global.fetch).toHaveBeenCalledTimes(1);
+  const options = (global.fetch as jest.Mock).mock.calls[0][1];
+  const sent = JSON.parse(options.body).messages[1].content;
+  expect(sent).toContain('toured four homes in Parker');
+  expect(sent).toContain(evidence);
+  expect(sent).not.toMatch(/Private note|Unchanged note|Cobwr|Taylor|123-45|1234 Main|example|012345|555-|Wilson|Nina|Martinez/);
+  expect(options.signal).toBeInstanceOf(AbortSignal);
+});
+
+it.each(['no key', 'no response', 'invalid', 'incomplete', 'link', 'unsupported price', 'contact'])(
+  'falls back to dated stage and contact information without disclosing raw notes (%s)',
+  async reason => {
+    if (reason === 'no key') delete process.env.OPENAI_API_KEY;
+    const fetchMock = global.fetch as jest.Mock;
+    if (reason === 'no response') fetchMock.mockRejectedValue(new Error('timeout'));
+    if (reason === 'invalid') fetchMock.mockResolvedValue(completion({ wrong: true }));
+    if (reason === 'incomplete') fetchMock.mockResolvedValue(completion({ summary: 'Unsafe' }, 'length'));
+    if (reason === 'link') fetchMock.mockResolvedValue(completion({ summary: 'Unsafe go to example.net' }));
+    if (reason === 'contact') fetchMock.mockResolvedValue(completion({ summary: 'Unsafe use 720-555-0111' }));
+    if (reason === 'unsupported price') fetchMock.mockResolvedValue(completion({ summary: 'Unsafe $785,000' }));
+    const { html, text } = await buildMcReferralReportEmail({ ...input, metrics: null });
+    for (const body of [html, text]) {
+      expect(body).not.toMatch(/Unsafe|toured four|Private note|David asked|Your month so far/);
+      expect(body).toContain('David Martinez');
+      expect(body).toContain('Active Lead');
+      expect(body).toContain('Dec 13');
+      expect(body).toContain('amanda@example.com');
+    }
+    if (reason === 'no key') expect(fetchMock).not.toHaveBeenCalled();
+  },
+);
+
+it('omits ungrounded requests and uses only the newest note for evidence', async () => {
+  const newer = { content: 'David is still considering two homes in Parker.', createdAt: now };
+  (global.fetch as jest.Mock).mockResolvedValue(completion({ summary, request, evidence }));
+  const { text, html } = await buildMcReferralReportEmail({
+    ...input, referrals: [{ ...buyer, notes: [...buyer.notes, newer] }],
+  });
+  expect(text).toContain(summary);
+  expect(text).not.toContain(request);
+  expect(html).not.toContain('compare monthly payments');
+});
+
+it('does not request a summary for hidden, prior-period or contact-only notes', async () => {
+  const notes = [hidden, { createdAt: new Date('2026-12-01'), content: evidence }, { createdAt: now, content: 'CobwrLast: Secret' }];
+  const { html, text, subject } = await buildMcReferralReportEmail({
+    ...input, cadence: 'daily', referrals: [{ ...buyer, notes, agent: null, borrower: '<Buyer> & Co' }],
+  });
+  expect(subject).toContain('daily');
+  expect(global.fetch).not.toHaveBeenCalled();
+  expect(text).toContain('Agent not assigned');
+  expect(html).toContain('&lt;Buyer&gt; &amp; Co');
+  expect(html).not.toMatch(/Private|Cobwr|Secret|No changes|David asked/);
+});
+
+it('renders metrics for an empty list and uses Mountain calendar boundaries', async () => {
+  const { html, text, subject } = await buildMcReferralReportEmail({
+    ...input, cadence: 'one-time', now: new Date('2027-01-01T02:00:00Z'), referrals: [],
+  });
+  expect(subject).toBe('Your referral update | December 31, 2026');
+  expect(html).toContain('Dec 1–31, 2026');
+  expect(text).toContain('5 new referrals · 3 new contracts · 2 closings');
+  expect(text).toContain('You have no open referrals to report.');
+  expect(text).not.toMatch(/Recent activity|No changes/);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it.each([
+  ['2027-01-01T14:00:00Z', 'Dec 1–31, 2026'],
+  ['2027-01-01T02:00:00Z', 'Nov 1–30, 2026'],
+  ['2028-03-01T14:00:00Z', 'Feb 1–29, 2028'],
+])('labels the previous Mountain calendar month for monthly delivery on %s', async (date, period) => {
+  const { html, text, subject } = await buildMcReferralReportEmail({
+    ...input, cadence: 'monthly', now: new Date(date), referrals: [],
+  });
+  expect(subject).toContain('Your monthly referral update');
+  for (const body of [html, text]) {
+    expect(body).toContain('Last month');
+    expect(body).toContain(period);
+    expect(body).not.toContain('Your month so far');
+  }
+});

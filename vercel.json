@@ -29,6 +29,10 @@
     {
       "path": "/api/cron/scheduled-reports",
       "schedule": "0 * * * *"
+    },
+    {
+      "path": "/api/cron/mc-referral-reports",
+      "schedule": "*/5 * * * *"
     }
   ]
 }

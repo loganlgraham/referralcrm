@@ -8,6 +8,7 @@ import { Input } from '@/components/ui/input';
 import { AhaAutoAssignSettings } from '@/components/forms/aha-auto-assign-settings';
 import { FubAccessSettings } from '@/components/forms/fub-access-settings';
 import { DashboardReportBuilder } from '@/components/forms/dashboard-report-builder';
+import { McReferralReportBuilder } from '@/components/forms/mc-referral-report-builder';
 import { PageHeader } from '@/components/ui/page-header';
 
 type ExportReport = 'referrals' | 'agents' | 'mcs' | 'deals';
@@ -122,6 +123,7 @@ export function SettingsForm() {
       </form>
 
       <DashboardReportBuilder />
+      <McReferralReportBuilder />
 
       <FieldGroup
         title="CSV exports"

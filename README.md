@@ -377,6 +377,14 @@ Responses are route-specific. Do not assume a single global `{ data, message }` 
 
 This differs from local pnpm-first docs. Keep this in mind when changing CI/CD commands.
 
+### MC referral updates
+
+In **Settings → MC referral updates**, admins can select one or more active mortgage consultants and choose **Preview for** to review one consultant’s email. Previewing uses current records and does not send mail, change a schedule or mark updates as read. **Send once** is separate from recurring delivery.
+
+Each MC receives an individual report of their currently assigned open purchases. Reports exclude outside-lender purchases and notes hidden from the MC. **Email MC** on a note controls immediate notification only. The optional performance section counts new referrals, new contracts and closings for the month to date. Monthly delivery uses the previous full calendar month.
+
+The first update covers the preceding day, week or month. A one-time update looks back seven days. Later scheduled updates highlight changes since the last successful email to that MC on that schedule. MCs without open purchases or selected performance activity are skipped. With no `OPENAI_API_KEY`, or when a summary is unavailable, the report keeps the stage, date and agent details and omits the raw notes.
+
 ### Vercel Cron Jobs
 
 Configured schedules:
@@ -384,6 +392,7 @@ Configured schedules:
 - `0 16 * * *` -> `/api/cron/closing-reminders`
 - `0 15 * * *` -> `/api/cron/auto-update-reminders`
 - `0 6 * * *` -> `/api/daily-market-brief`
+- `*/5 * * * *` -> `/api/cron/mc-referral-reports` checks for due MC reports and continues partial runs. Delivery starts at 7 AM Mountain time daily, Mondays or the 1st of the month, depending on the saved schedule.
 
 Each scheduled route requires:
 
