@@ -60,6 +60,73 @@ afterEach(() => {
   else process.env.OPENAI_API_KEY = originalKey;
 });
 
+function updateFor(notes: McReportReferral['notes']) {
+  return buildMcReferralReportEmail({ ...input, referrals: [{ ...buyer, notes }] });
+}
+
+it.each([
+  ['Kristen Truong', 'admin', 'CTE - no answer', 'Kristen Truong called, texted, and emailed the buyer.'],
+  ['Kristen Truong', 'admin', "CTE'd David again, no reply", 'Kristen Truong called, texted, and emailed the buyer.'],
+  ['Logan Graham', 'admin', 'Reached out to David Martinez yesterday.', 'Logan Graham reached out to the buyer.'],
+  ['Logan Graham', 'admin', 'I CTE’d the buyer.', 'Logan Graham called, texted, and emailed the buyer.'],
+  ['Amanda Wilson', 'agent', "cte'd client", 'Agent Amanda Wilson called, texted, and emailed the buyer.'],
+  ['Chris Jones', 'mc', 'I reached out to the buyer.', 'MC Chris Jones reached out to the buyer.'],
+  ['Kristen Truong', 'admin', 'I emailed the agent.', 'Kristen Truong emailed the agent.'],
+  ['Kristen Truong', 'admin', "The agent CTE'd the borrower.", 'The agent called, texted, and emailed the buyer.'],
+  ['admin@example.com', 'admin', 'CTEd', 'An admin called, texted, and emailed the buyer.'],
+])('names the actor in both formats for a %s (%s) note saying %s', async (authorName, authorRole, content, expected) => {
+  delete process.env.OPENAI_API_KEY;
+  const { text, html } = await updateFor([{ authorName, authorRole, content, createdAt: recent }]);
+  for (const body of [text, html]) {
+    expect(body).toContain(expected);
+    expect(body).not.toMatch(/\bcte(?:['’]?d)?\b|admin@example.com/i);
+  }
+});
+
+it('keeps actions separate from their outcomes and ignores old, hidden and imported authors', async () => {
+  (global.fetch as jest.Mock).mockResolvedValue(completion({ summary: 'David has not replied yet.' }));
+  const { html, text } = await updateFor([
+    { createdAt: recent, authorName: 'Kristen Truong', authorRole: 'admin', content: 'CTE.' },
+    { createdAt: now, authorName: 'Amanda Wilson', authorRole: 'agent', content: 'I texted the buyer. No reply yet.' },
+    { ...hidden, authorName: 'Private Name', authorRole: 'admin', content: 'CTE' },
+    { createdAt: now, authorRole: 'system', authorName: 'Inbound Email Import', content: 'CTE' },
+    { createdAt: since, authorName: 'Logan Graham', authorRole: 'admin', content: 'CTE' },
+  ]);
+  for (const body of [text, html]) {
+    expect(body).toContain('Agent Amanda Wilson texted the buyer. Kristen Truong called, texted, and emailed the buyer. David has not replied yet.');
+    expect(body).not.toMatch(/Private Name|Inbound Email Import|Logan Graham/);
+  }
+  const payload = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+  const source = JSON.parse(payload.messages[1].content);
+  expect(source.firstName).toBe('David');
+  expect(source.notes).toMatchObject([
+    { authorName: 'Amanda Wilson', authorRole: 'agent', recent: true },
+    { authorName: 'Kristen Truong', authorRole: 'admin', recent: true },
+    { authorName: 'Logan Graham', authorRole: 'admin', recent: false },
+  ]);
+  expect(JSON.stringify(source)).not.toMatch(/Private Name|Inbound Email Import|amanda@example.com|720-555/);
+});
+
+it('distinguishes a reported actor from the author and expands shorthand left in the generated summary', async () => {
+  (global.fetch as jest.Mock).mockResolvedValue(completion({ summary: 'Kristen CTE’d the buyer.' }));
+  const { text } = await updateFor([{
+    createdAt: recent, authorName: 'Logan Graham', authorRole: 'admin', content: "I confirmed Kristen CTE'd the buyer."
+  }]);
+  expect(text).toContain('Kristen called, texted, and emailed the buyer.');
+  expect(text).not.toContain('Logan Graham called');
+});
+
+it('does not guess at missing attribution or turn planned outreach into completed contact', async () => {
+  delete process.env.OPENAI_API_KEY;
+  const { text } = await updateFor([
+    { createdAt: now, content: 'CTE' },
+    { createdAt: recent, authorName: 'Kristen Truong', authorRole: 'admin', content: "I didn't CTE the buyer." },
+    { createdAt: recent, authorName: 'Logan Graham', authorRole: 'admin', content: 'Will CTE tomorrow.' },
+  ]);
+  expect(text).toContain('The note does not identify who called, texted, and emailed the buyer.');
+  expect(text).not.toMatch(/Kristen Truong|Logan Graham|Amanda Wilson called/);
+});
+
 it('renders the approved activity, compact list, agent details and optional performance with no links', async () => {
   (global.fetch as jest.Mock).mockResolvedValue(completion({ summary, request: request.replace(/,/g, ''), evidence }));
   const { subject, html, text } = await buildMcReferralReportEmail(input);

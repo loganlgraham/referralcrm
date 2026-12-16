@@ -22,7 +22,7 @@ export type McReportReferral = {
   closingDate: Date | null;
   updatedAt: Date | null;
   changed: boolean;
-  notes: { content: string; createdAt: Date | null }[];
+  notes: { content: string; createdAt: Date | null; authorName?: string; authorRole?: string }[];
 };
 
 export type McReportMetrics = { newReferrals: number; newContracts: number; closings: number };

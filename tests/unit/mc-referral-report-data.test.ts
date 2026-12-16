@@ -112,6 +112,28 @@ it('ignores inbound email notes when dating activity and keeps later updates on 
   ]);
 });
 
+it('retains authorship for shared notes without exposing IDs, login addresses or hidden authors', async () => {
+  await add('Client', {
+    notes: [
+      { author: agent, authorRole: 'agent', authorName: ' Jordan Agent ', content: 'Showing arranged', createdAt: recent },
+      { author: lender, authorRole: 'mc', authorName: 'Sofía Díaz', content: 'Called buyer', createdAt: since },
+      { author: other, authorRole: 'admin', authorName: 'Casey O’Neill', content: 'Paired', createdAt: old },
+      { authorRole: 'mortgage-consultant', authorName: 'staff@example.com', content: 'Follow up', createdAt: old },
+      { authorRole: 'admin', authorName: String(other), content: 'Sent', createdAt: old },
+      { authorRole: 'admin', authorName: 'Private Name', content: 'Private note', hiddenFromMc: true, createdAt: now },
+    ]
+  });
+  const { referrals: [row] } = await run();
+  expect(row.notes).toStrictEqual([
+    { authorRole: 'agent', authorName: 'Jordan Agent', content: 'Showing arranged', createdAt: recent },
+    { authorRole: 'mc', authorName: 'Sofía Díaz', content: 'Called buyer', createdAt: since },
+    { authorRole: 'admin', authorName: 'Casey O’Neill', content: 'Paired', createdAt: old },
+    { authorRole: 'mc', content: 'Follow up', createdAt: old },
+    { authorRole: 'admin', content: 'Sent', createdAt: old },
+  ]);
+  expect(row.updatedAt).toEqual(recent);
+});
+
 it('excludes outside financing from the list and all metrics, even on mixed or reopened referrals', async () => {
   const fields = { createdAt: recent, notes: [{ content: 'Do not include', createdAt: now }] };
   await add('Outside', fields, [{ usedAfc: false }]);

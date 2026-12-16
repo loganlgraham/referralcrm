@@ -27,12 +27,14 @@ type Purchase = {
   closingDatePushbacks?: { timestamp?: Date }[];
 };
 
+type SourceNote = ReferralNoteLike & { authorRole?: string | null };
+
 type SourceReferral = Pick<ReferralDocument,
   '_id' | 'lender' | 'deletedAt' | 'createdAt' | 'referralDate' | 'clientType' | 'dealSide' |
   'status' | 'buyStatus' | 'statusLastUpdated' | 'assignedAgent' | 'buySideAgent'
 > & {
   borrower?: { name?: string; firstName?: string; lastName?: string };
-  notes?: ReferralNoteLike[];
+  notes?: SourceNote[];
   audit?: { field: string; timestamp: Date }[];
   payments: Purchase[];
 };
@@ -82,12 +84,29 @@ function purchaseHistory(referral: SourceReferral) {
   return { deals, active, notesFrom };
 }
 
+const AUTHOR_ROLES = new Set(['admin', 'manager', 'agent', 'mc', 'viewer', 'system']);
+
+function noteAuthor(note: SourceNote) {
+  // The note form can save a login email instead of a display name.
+  const name = typeof note.authorName === 'string' ? note.authorName.trim().replace(/\s+/g, ' ') : '';
+  const role = typeof note.authorRole === 'string' ? note.authorRole.trim().toLowerCase() : '';
+  const authorRole = role === 'mortgage-consultant' ? 'mc' : role;
+  const validName = /^[\p{L}][\p{L}\p{M} .,'’\-]{0,99}$/u.test(name) && !Types.ObjectId.isValid(name);
+  return {
+    ...(validName ? { authorName: name } : {}),
+    ...(AUTHOR_ROLES.has(authorRole) ? { authorRole } : {})
+  };
+}
+
 function visibleActivity(
   { referral, active, notesFrom }: OpenBuyer, stageAt: Date | undefined, { since, now }: ReportRequest
 ) {
   const notes = (referral.notes ?? [])
-    .filter((note) => isNoteVisibleTo(note, 'mc'))
-    .map((note) => ({ content: note.content?.trim(), createdAt: note.createdAt ? new Date(note.createdAt) : null }))
+    .filter((note) => isNoteVisibleTo(note, 'mc') &&
+      !(note.authorRole === 'system' && note.authorName === 'Inbound Email Import'))
+    .map((note) => ({
+      content: note.content?.trim(), createdAt: note.createdAt ? new Date(note.createdAt) : null, ...noteAuthor(note)
+    }))
     .filter((note): note is McReportReferral['notes'][number] => Boolean(note.content))
     .filter(({ createdAt }) => createdAt ? createdAt <= now && createdAt.getTime() >= notesFrom : !notesFrom)
     .sort((a, b) => (b.createdAt?.getTime() ?? 0) - (a.createdAt?.getTime() ?? 0));
@@ -141,7 +160,10 @@ export async function loadMcReferralReportData(request: ReportRequest): Promise<
             ] }
           ] }
         } },
-        as: 'note', in: { content: '$$note.content', createdAt: '$$note.createdAt' }
+        as: 'note', in: {
+          content: '$$note.content', createdAt: '$$note.createdAt',
+          authorName: '$$note.authorName', authorRole: '$$note.authorRole'
+        }
       } }
     } },
     { $lookup: {

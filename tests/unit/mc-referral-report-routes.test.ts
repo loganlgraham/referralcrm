@@ -135,6 +135,31 @@ it('previews a single MC using only eligible notes, without sending or saving an
   expect(await McReferralSchedule.countDocuments()).toBe(0);
 });
 
+it('credits the actual outreach author in preview and delivery even if the model repeats the wrong actor', async () => {
+  const notes = [
+    { authorName: 'Kristen Truong', authorRole: 'admin', content: "I CTE'd the buyer. No response yet.", createdAt: new Date() },
+    { authorName: 'Private Person', authorRole: 'agent', content: 'CTE', createdAt: new Date(), hiddenFromMc: true }
+  ];
+  await Referral.collection.updateOne({ _id: first }, { $set: { notes } });
+  global.fetch = jest.fn(async () => Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: JSON.stringify({
+      summary: 'The agent called, texted, and emailed the buyer. No response yet.'
+    }) } }]
+  }));
+  const { html } = await (await preview(request(forA))).json();
+  await send(request({ mcIds: [String(a)], includeMetrics: false }));
+  expect(mail).toHaveBeenCalledTimes(1);
+  const message = mail.mock.calls[0][0];
+  for (const part of [html, message.html, message.text]) {
+    expect(part).toContain('Kristen Truong called, texted, and emailed the buyer. No response yet.');
+    expect(part).not.toMatch(/Private Person|The agent called|\bCTE\b/);
+    expect(part.match(/called, texted, and emailed/g)).toHaveLength(1);
+  }
+  const requests = JSON.stringify((global.fetch as jest.Mock).mock.calls);
+  expect(requests).toContain('Kristen Truong');
+  expect(requests).not.toContain('Private Person');
+});
+
 it('keeps a newly imported referral in the email without summarizing the MC’s own intake', async () => {
   const intake = {
     authorRole: 'system', authorName: 'Inbound Email Import', content: 'Original MC instructions', createdAt: new Date()
