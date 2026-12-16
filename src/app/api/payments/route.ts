@@ -30,6 +30,7 @@ import { User } from '@/models/user';
 import { isTransactionalEmailConfigured, sendTransactionalEmail } from '@/lib/email';
 import { renderPaymentSentEmail } from '@/lib/email-templates/close-nps';
 import { logReferralActivity } from '@/lib/server/activities';
+import { reconcileReferralStatusTasks } from '@/lib/server/admin-task-reconciler';
 import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { resolveAuditActorId } from '@/lib/server/audit';
 import { buildReferralLink } from '@/lib/referral-links';
@@ -1035,6 +1036,7 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
   });
   if (referralForCreate) {
     let referralUpdated = false;
+    let underContractDeal = false;
     const previousReferralStatus = referralForCreate.status ?? null;
     const previousBuyStatus = referralForCreate.buyStatus;
     const previousBuyLostReason = referralForCreate.buyLostReason;
@@ -1075,10 +1077,16 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         referralForCreate.sellStatus ?? referralForCreate.status,
         referralForCreate.clientType ?? null
       );
-      if (referralForCreate.status !== derivedStatus) {
-        referralForCreate.status = derivedStatus;
+      underContractDeal = nextReferralStatus === 'Under Contract' && derivedStatus === 'Under Contract';
+      // A second contract has its own closing deadlines but shares the referral's checklist.
+      if (derivedStatus !== 'Under Contract' || previousReferralStatus !== derivedStatus) {
+        referralForCreate.statusLastUpdated = new Date();
+        if (derivedStatus === 'Under Contract' && !isAgentOrigin) {
+          referralForCreate.sla ??= {};
+          referralForCreate.sla.lastUnderContractAt = referralForCreate.statusLastUpdated;
+        }
       }
-      referralForCreate.statusLastUpdated = new Date();
+      referralForCreate.status = derivedStatus;
       referralUpdated = true;
     }
 
@@ -1133,6 +1141,9 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
     }).catch((error) => {
       console.error('[Admin Tasks] Failed to reconcile closing tasks after deal creation:', error);
     });
+    if (underContractDeal) {
+      await reconcileReferralStatusTasks(referralForCreate._id.toString(), session.user.id);
+    }
 
     const sideLabel = resolvedSide === 'sell' ? 'sell-side' : 'buy-side';
     await logReferralActivity({
@@ -1661,10 +1672,11 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
       }
     }
 
+    const enteredUnderContract = referralStatusChanged && referral.status === 'Under Contract';
     if (parsed.data.status && parsed.data.status !== previousStatus && !isAgentOrigin) {
       const nextStatus = parsed.data.status as string;
 
-      if (nextStatus === 'under_contract') {
+      if (enteredUnderContract) {
         sla.lastUnderContractAt = now;
         const createdAt = toDate(referral.createdAt) ?? now;
         if (sla.daysToContract == null) {
@@ -1768,6 +1780,9 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     }).catch((error) => {
       console.error('[Admin Tasks] Failed to reconcile closing tasks after deal update:', error);
     });
+    if (enteredUnderContract) {
+      await reconcileReferralStatusTasks(referral._id.toString(), session.user.id);
+    }
     referralStatusSnapshot = referral.status ?? null;
     referralStatusLastUpdatedSnapshot = referral.statusLastUpdated
       ? referral.statusLastUpdated.toISOString()

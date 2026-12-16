@@ -89,6 +89,10 @@ jest.mock('@/lib/server/activities', () => ({
   logReferralActivity: jest.fn(),
 }));
 
+jest.mock('@/lib/server/admin-task-reconciler', () => ({
+  reconcileReferralStatusTasks: jest.fn(() => Promise.resolve()),
+}));
+
 jest.mock('@/lib/server/closing-task-reconciler', () => ({
   reconcileClosingAdminTasks: jest.fn(() => Promise.resolve()),
 }));

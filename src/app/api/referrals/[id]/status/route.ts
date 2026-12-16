@@ -22,7 +22,7 @@ import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
 import { notifyAdminsOfReferralStatus } from '@/lib/server/referral-status-notification';
 import { maybeNotifyAdminsOnUpdateRequestResponse } from '@/lib/server/update-request-response';
 import { hasAhaOosAgentAttached } from '@/lib/server/auto-update-reminders';
-import { generateAndReconcileAdminTasks } from '@/lib/server/admin-task-reconciler';
+import { reconcileReferralStatusTasks } from '@/lib/server/admin-task-reconciler';
 import { reconcileClosingAdminTasks } from '@/lib/server/closing-task-reconciler';
 import { mapReferralStatusToDealStatus } from '@/lib/server/referral-deal-status-mapper';
 import { resolveTerminationSnapshotUpdate } from '@/lib/server/terminated-deal-fee';
@@ -211,7 +211,10 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       referral.clientType ?? null
     );
     referral.dealSide = requestSide;
-    referral.statusLastUpdated = now;
+    // The deal form posts the status again after saving the deal. Keep the original task cycle.
+    if (previousStatus !== 'Under Contract' || referral.status !== 'Under Contract') {
+      referral.statusLastUpdated = now;
+    }
     referral.audit = referral.audit || [];
     const auditEntry: Record<string, unknown> = {
       actorRole: session.user.role,
@@ -270,7 +273,9 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
       sla.closedToPaidMinutes = null;
       sla.lastClosedAt = null;
       sla.lastPaidAt = null;
-      sla.lastUnderContractAt = now;
+      sla.lastUnderContractAt = previousStatus === 'Under Contract'
+        ? sla.lastUnderContractAt ?? previousStatusUpdatedAt ?? now
+        : now;
       // M-25: when a referral re-enters Under Contract after a Closed, clear
       // the stored daysToClose so it is recomputed from the new close date.
       sla.daysToClose = null;
@@ -777,6 +782,9 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
 
   if (shouldPersistReferralStatus) {
     const newContract = nextStatus === 'Under Contract' && (createdDeal !== null || previousSideStatus !== nextStatus);
+    if (previousStatus !== referral.status || (newContract && referral.status === 'Under Contract')) {
+      await reconcileReferralStatusTasks(referral._id.toString(), session.user.id);
+    }
     await notifyAdminsOfReferralStatus(referral, session.user, previousStatus, newContract ? requestSide : undefined);
   }
 
@@ -806,14 +814,6 @@ export async function POST(request: NextRequest, { params }: Params): Promise<Ne
         actionSummary: `changed status from ${previousStatus} to ${referral.status}`,
       });
     }
-
-    await generateAndReconcileAdminTasks({
-      referralId: referral._id.toString(),
-      trigger: 'referral.status_changed',
-      actorId: session.user.id,
-    }).catch((error) => {
-      console.error('[Admin Tasks] Failed to reconcile tasks after status change:', error);
-    });
   }
 
   const statusLastUpdated = referral.statusLastUpdated ?? new Date();

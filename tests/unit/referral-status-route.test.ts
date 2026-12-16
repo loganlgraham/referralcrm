@@ -96,7 +96,7 @@ jest.mock('@/lib/server/update-request-response', () => ({
 }));
 
 jest.mock('@/lib/server/admin-task-reconciler', () => ({
-  generateAndReconcileAdminTasks: jest.fn(() => Promise.resolve()),
+  reconcileReferralStatusTasks: jest.fn(() => Promise.resolve()),
 }));
 
 jest.mock('@/lib/server/closing-task-reconciler', () => ({

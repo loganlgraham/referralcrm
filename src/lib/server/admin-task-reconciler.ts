@@ -281,15 +281,25 @@ function hasAhaAgentAttached(referral: {
   );
 }
 
-export async function generateAndReconcileAdminTasks({
-  referralId,
-  trigger,
-  actorId,
-}: {
+interface AdminTaskParams {
   referralId: string;
   trigger: AdminTaskTrigger;
   actorId?: string;
-}): Promise<void> {
+}
+
+export async function generateAndReconcileAdminTasks(params: AdminTaskParams): Promise<void> {
+  await reconcileReferralTasks(params);
+  await reconcileClosingAdminTasks({ referralId: params.referralId, actorId: params.actorId });
+}
+
+// Deal and status routes already reconcile closing tasks with the specific payment and closing event.
+export async function reconcileReferralStatusTasks(referralId: string, actorId: string): Promise<void> {
+  await reconcileReferralTasks({ referralId, trigger: 'referral.status_changed', actorId }).catch((error) => {
+    console.error('[Admin Tasks] Failed to reconcile tasks after status change:', error);
+  });
+}
+
+async function reconcileReferralTasks({ referralId, trigger, actorId }: AdminTaskParams): Promise<void> {
   const referral = await Referral.findById(referralId)
     .select('_id status statusLastUpdated timeline createdAt sla assignedAgent buySideAgent sellSideAgent')
     .populate('assignedAgent', 'ahaDesignation')
@@ -432,5 +442,4 @@ export async function generateAndReconcileAdminTasks({
       }
     }
   }
-  await reconcileClosingAdminTasks({ referralId, actorId });
 }
