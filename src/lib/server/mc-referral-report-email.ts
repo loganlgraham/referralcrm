@@ -17,7 +17,10 @@ import { summarizeMcUpdates } from '@/lib/server/mc-referral-report-notes';
 import { formatNumber, formatPhoneNumber } from '@/utils/formatters';
 import { normalizePhoneNumber } from '@/utils/phone-utils';
 
-const BRAND_ORIGIN = 'https://referrio.app';
+const hostedBrand = {
+  icon: `https://referrio.app${EMAIL_ICON_PATH}`,
+  wordmark: `https://referrio.app${EMAIL_WORDMARK_PATH}`
+};
 const headings = {
   daily: 'Your daily referral update',
   weekly: 'Your weekly referral update',
@@ -143,7 +146,7 @@ function renderReferral(
     </div>` };
 }
 
-export async function buildMcReferralReportEmail(input: McReportEmailInput) {
+export async function buildMcReferralReportEmail(input: McReportEmailInput, brand = hostedBrand) {
   const { now, cadence, since, referrals, metrics } = input;
   const title = headings[cadence];
   const date = formatInTimeZone(now, TIME_ZONE, 'MMMM d, yyyy');
@@ -200,7 +203,7 @@ ${table}><tr><td class="pad" align="center" style="padding:28px 16px 34px">
     <tr><td class="content" align="left" style="padding:0 32px;color:${colors.foreground};font-family:${EMAIL_FONT_STACK};font-size:15px;line-height:22px;overflow-wrap:anywhere">
       ${table} style="border-bottom:${divider}"><tr>
         <td style="padding:22px 0 20px;white-space:nowrap">
-          <img src="${BRAND_ORIGIN}${EMAIL_ICON_PATH}" width="30" height="30" alt="" style="vertical-align:middle;border:0;margin-right:11px"><img src="${BRAND_ORIGIN}${EMAIL_WORDMARK_PATH}" width="112" height="26" alt="Referrio" style="vertical-align:middle;border:0">
+          <img src="${escapeHtml(brand.icon)}" width="30" height="30" alt="" style="vertical-align:middle;border:0;margin-right:11px"><img src="${escapeHtml(brand.wordmark)}" width="112" height="26" alt="Referrio" style="vertical-align:middle;border:0">
         </td>
         <td class="stamp" align="right" style="${caption};font-weight:500">${weekday}, <span style="white-space:nowrap">${date}</span></td>
       </tr></table>

@@ -128,8 +128,19 @@ export async function loadMcReferralReportData(request: ReportRequest): Promise<
       lender: 1, createdAt: 1, referralDate: 1, clientType: 1, dealSide: 1, status: 1, buyStatus: 1,
       statusLastUpdated: 1, assignedAgent: 1, buySideAgent: 1,
       'borrower.name': 1, 'borrower.firstName': 1, 'borrower.lastName': 1, 'audit.field': 1, 'audit.timestamp': 1,
+      // The import copies the MC's own intake email into notes. Remove it
+      // before using note dates for activity or sending text for a recap.
       notes: { $map: {
-        input: { $filter: { input: '$notes', as: 'note', cond: { $eq: [{ $ifNull: ['$$note.hiddenFromMc', false] }, false] } } },
+        input: { $filter: {
+          input: '$notes', as: 'note',
+          cond: { $and: [
+            { $eq: [{ $ifNull: ['$$note.hiddenFromMc', false] }, false] },
+            { $or: [
+              { $ne: ['$$note.authorRole', 'system'] },
+              { $ne: ['$$note.authorName', 'Inbound Email Import'] }
+            ] }
+          ] }
+        } },
         as: 'note', in: { content: '$$note.content', createdAt: '$$note.createdAt' }
       } }
     } },

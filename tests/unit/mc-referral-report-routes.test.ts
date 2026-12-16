@@ -1,4 +1,5 @@
 /** @jest-environment node */
+import { readFileSync } from 'node:fs';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import mongoose, { Types } from 'mongoose';
 import { NextRequest } from 'next/server';
@@ -80,6 +81,7 @@ beforeEach(async () => {
   await Referral.collection.insertMany([
     { ...shared, _id: first, borrower: { name: 'Avery Adams', email: 'avery@example.com' }, lender: a, notes: [
       { content: 'We set up a showing for Friday.', createdAt },
+      { authorRole: 'system', authorName: 'Inbound Email Import', content: 'Original MC instructions', createdAt: new Date(createdAt.getTime() - 60000) },
       { content: 'Secret note', createdAt, hiddenFromMc: true }
     ] },
     { ...shared, _id: outside, borrower: { name: 'Outside Buyer', email: 'outside@example.com' }, lender: a, notes: [{ content: 'Other bank', createdAt }] },
@@ -117,14 +119,35 @@ it('previews a single MC using only eligible notes, without sending or saving an
   expect(html).toContain('A showing is set for Friday.');
   expect(html).toContain('303-555-0111');
   expect(html).toContain('max@example.com');
-  expect(html).not.toMatch(/Secret note|Blake Brooks|Outside Buyer|Other bank|href=|<a\b/i);
+  expect(html).not.toMatch(/Original MC instructions|Secret note|Blake Brooks|Outside Buyer|Other bank|href=|<a\b/i);
+  for (const file of ['email-icon.png', 'email-wordmark.png']) {
+    const png = readFileSync('public/brand/' + file, 'base64');
+    expect(html).toContain('src="data:image/png;base64,' + png + '"');
+  }
   expect(global.fetch).toHaveBeenCalledTimes(1);
-  expect(JSON.stringify((global.fetch as jest.Mock).mock.calls)).not.toMatch(/Secret note|Other bank|Blake Brooks/i);
+  const requests = JSON.stringify((global.fetch as jest.Mock).mock.calls);
+  expect(requests).toContain('We set up a showing for Friday.');
+  expect(requests).not.toMatch(/Original MC instructions|Secret note|Other bank|Blake Brooks/i);
   const second = await (await preview(request({ ...forA, mcId: String(b), includeMetrics: false }))).json();
   expect(second.html).toContain('Blake Brooks');
   expect(second.html).not.toMatch(/Avery Adams|Your month so far/);
   expect(mail).not.toHaveBeenCalled();
   expect(await McReferralSchedule.countDocuments()).toBe(0);
+});
+
+it('keeps a newly imported referral in the email without summarizing the MC’s own intake', async () => {
+  const intake = {
+    authorRole: 'system', authorName: 'Inbound Email Import', content: 'Original MC instructions', createdAt: new Date()
+  };
+  await Referral.collection.updateOne({ _id: first }, { $set: { notes: [intake] } });
+  const { html } = await (await preview(request(forA))).json();
+  expect(html).toContain('Avery Adams');
+  expect(html).not.toContain(intake.content);
+  await send(request({ mcIds: [String(a)], includeMetrics: false }));
+  expect(mail).toHaveBeenCalledTimes(1);
+  expect(mail.mock.calls[0][0].text).toContain('Avery Adams');
+  expect(mail.mock.calls[0][0].text).not.toContain(intake.content);
+  expect(global.fetch).not.toHaveBeenCalled();
 });
 
 it('rejects custom recipients, inactive MCs, invalid IDs and empty schedules', async () => {
@@ -159,6 +182,9 @@ it('sends separate one-time updates and skips empty MCs', async () => {
   expect(mail).toHaveBeenCalledTimes(2);
   for (const [message] of mail.mock.calls) {
     const anne = message.to[0] === 'anne@example.com';
+    expect(message.html).toContain('https://referrio.app/brand/email-icon.png');
+    expect(message.html).toContain('https://referrio.app/brand/email-wordmark.png');
+    expect(message.html).not.toContain('data:image/');
     expect(message.to).toEqual([anne ? 'anne@example.com' : 'chris@example.com']);
     expect(message.cc).toBeUndefined();
     for (const content of [message.html, message.text]) {

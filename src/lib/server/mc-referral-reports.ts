@@ -35,12 +35,16 @@ export function mcReportSince({ now, cadence, lastSentAt }: Options) {
   return zonedTimeToUtc(previous, REPORT_TIME_ZONE);
 }
 
-export async function prepareMcReport(mc: McReportRecipient, options: Options) {
+export async function prepareMcReport(
+  mc: McReportRecipient,
+  options: Options,
+  previewBrand?: { icon: string; wordmark: string }
+) {
   const { now, cadence, includeMetrics } = options;
   const query = { mcId: mc.id, now, since: mcReportSince(options), includeMetrics, previousMonth: cadence === 'monthly' };
   const data = await loadMcReferralReportData(query);
   const empty = !data.referrals.length && !Object.values(data.metrics ?? {}).some(count => count > 0);
-  const email = await buildMcReferralReportEmail({ ...data, now, since: query.since, cadence, mcName: mc.name });
+  const email = await buildMcReferralReportEmail({ ...data, now, since: query.since, cadence, mcName: mc.name }, previewBrand);
   return { query, data, empty, email };
 }
 

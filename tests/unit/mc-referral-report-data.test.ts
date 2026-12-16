@@ -90,6 +90,28 @@ it('reports the current MC’s full open list, newest first, without private not
   expect((await run()).referrals.map(row => row.id)).not.toContain(String(buyer));
 });
 
+it('ignores inbound email notes when dating activity and keeps later updates on the same referral', async () => {
+  const intake = { authorRole: 'system', authorName: 'Inbound Email Import', hiddenFromMc: false };
+  await add('Original contact', {
+    notes: [{ ...intake, content: 'Initial request from the MC', createdAt: recent }]
+  });
+  await add('Later update', {
+    notes: [
+      { ...intake, content: 'Original intake', createdAt: old },
+      { authorRole: 'agent', authorName: 'Jordan', content: 'Tour confirmed', createdAt: recent },
+      { ...intake, content: 'Check the loan number', createdAt: now }
+    ]
+  });
+  await add('New referral', {
+    createdAt: now, notes: [{ ...intake, content: 'New intake', createdAt: now }]
+  });
+  expect((await run()).referrals).toMatchObject([
+    { borrower: 'New referral', updatedAt: now, changed: true, notes: [] },
+    { borrower: 'Later update', updatedAt: recent, changed: true, notes: [{ content: 'Tour confirmed' }] },
+    { borrower: 'Original contact', updatedAt: old, changed: false, notes: [] }
+  ]);
+});
+
 it('excludes outside financing from the list and all metrics, even on mixed or reopened referrals', async () => {
   const fields = { createdAt: recent, notes: [{ content: 'Do not include', createdAt: now }] };
   await add('Outside', fields, [{ usedAfc: false }]);
