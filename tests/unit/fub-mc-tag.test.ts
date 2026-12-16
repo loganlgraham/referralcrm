@@ -1,4 +1,18 @@
-import { extractFubMcTag } from '@/lib/fub/mc-tag';
+import { extractFubMcTag, extractLegacyFubMcTag } from '@/lib/fub/mc-tag';
+
+describe('saved email intake MC tag', () => {
+  it('preserves the original token from either importer header', () => {
+    expect(extractLegacyFubMcTag('MC: Chris Leo (source: ChristopherL)\r\n\r\nNotes')).toBe('ChristopherL');
+    expect(extractLegacyFubMcTag('MC: JasonCr\n\nCall after five')).toBe('JasonCr');
+  });
+
+  it.each([
+    undefined, 'Source: JasonR', 'MC: Jason Roe', 'MC: Jason Roe (detected in email body)',
+    'MC: Jason Roe (source: JasonR, ChrisL)', 'Notes\nMC: JasonR', 'MC: JasonR and ChrisL',
+  ])('does not infer a token from %p', notes => {
+    expect(extractLegacyFubMcTag(notes)).toBeNull();
+  });
+});
 
 describe('original intake MC acronym tag', () => {
   it.each(['JasonR', 'KarimL', 'ChristopherL', 'JasonCr', 'NebiyuA'])('preserves %s exactly instead of applying consultant aliases', (token) => {

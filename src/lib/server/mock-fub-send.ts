@@ -8,7 +8,8 @@ import { applyContactUpdate, consultantNote, handoffStage, OOS_TO_AHA_REVIEW, pl
 import { EMPTY_NOTES, buildReferralNotesSummary, summarizeFubReferralNotes } from '@/lib/server/fub-referral-notes';
 import { ensureFubAuditPlaybook } from '@/lib/server/fub-automation-start';
 import { queueFubBuyerStage } from '@/lib/server/fub-stage-sync';
-import { extractFubMcTag } from '@/lib/fub/mc-tag';
+import { extractFubMcTag, extractLegacyFubMcTag } from '@/lib/fub/mc-tag';
+import { isNoteVisibleTo, type ReferralNoteLike } from '@/lib/referral-activity';
 
 import { Types } from 'mongoose';
 import type { Session } from 'next-auth';
@@ -121,6 +122,7 @@ type LoadedApproval = {
   linkRemoved: boolean;
   status: string;
   intakeFields: Record<string, string>;
+  hideIntakeEmail: boolean;
   customFields: FubContactCustomFields;
   leadSource?: 'AFC';
   mortgageConsultantNote: MockFubNoteInput | null;
@@ -154,6 +156,20 @@ function populatedName(value: unknown): string {
     if (typeof name === 'string' && name.trim()) return name.trim();
   }
   return 'Selected agent';
+}
+
+// The original text in initialNotes can outlive edits, hiding or deletion.
+// Only copy note text from a current, agent-visible entry.
+function intakeNoteForAgent(referral: {
+  initialNotes?: string;
+  inboundEmail?: { messageId?: string };
+  notes?: Array<ReferralNoteLike & { authorRole?: string }>;
+}) {
+  const note = referral.inboundEmail?.messageId
+    ? referral.notes?.find(entry => entry.authorRole === 'system' && entry.authorName === 'Inbound Email Import')
+    : referral.notes?.find(entry => entry.content?.trim() === referral.initialNotes?.trim());
+  const hidden = !!note && !isNoteVisibleTo(note, 'agent');
+  return { content: hidden ? undefined : note?.content, hidden };
 }
 
 type HandoffContext = {
@@ -313,6 +329,7 @@ async function prepareApproval(
   if (earlyRoute && !customerLink?.fubPersonId && !borrower.email?.trim() && !borrower.phone?.trim()) {
     return serviceError(400, 'approval_changed', 'Add a customer email or phone number before pushing to FUB.');
   }
+  const intakeNote = intakeNoteForAgent(referral);
   return {
     route,
     earlyRoute,
@@ -342,6 +359,7 @@ async function prepareApproval(
     linkRemoved: customerLink != null && customerLink.fubPersonId == null,
     status: handoffStage(referral),
     inboundMessageId: referral.inboundEmail?.messageId,
+    hideIntakeEmail: intakeNote.hidden,
     customFields: buildFubContactCustomFields({
       route,
       mortgageConsultant: resolveMortgageConsultant(referral.lender, referral.source),
@@ -356,7 +374,7 @@ async function prepareApproval(
         firstName: borrower.firstName || String(borrower.name || '').split(/\s+/)[0],
         lastName: borrower.lastName || String(borrower.name || '').split(/\s+/).slice(1).join(' '),
         borrowerEmail: borrower.email, borrowerPhone: borrower.phone, endorser: referral.endorser,
-        clientType: referral.clientType, timeline: referral.timeline, initialNotes: referral.initialNotes,
+        clientType: referral.clientType, timeline: referral.timeline, initialNotes: intakeNote.content,
         mortgageConsultant: referral.lender?.name, agent: earlyRoute ? null : populatedName(selectedAgent),
         propertyAddress: referral.propertyAddress, propertyCity: referral.propertyCity, propertyState: referral.propertyState,
         propertyPostalCode: referral.propertyPostalCode,
@@ -737,9 +755,9 @@ async function sendInitialHandoff(
   let summaryPromise: ReturnType<typeof summarizeFubReferralNotes> | undefined;
   const originalIntake = () => {
     if (!loaded.inboundMessageId || (!live && !automatic)) return null;
-    intakePromise ??= (automatic
-      ? readIntakeForHandoff(loaded.inboundMessageId, loaded.referralId)
-      : readIntakeForHandoff(loaded.inboundMessageId)).catch(() => {
+    intakePromise ??= readIntakeForHandoff(
+      loaded.inboundMessageId, loaded.referralId, automatic ? 'automatic' : 'manual',
+    ).catch(() => {
       throw new MockFubOperationError('definitive', 'intake_unavailable', 'The original intake email could not be retrieved. Retry after it is available.', 503);
     });
     return intakePromise;
@@ -753,11 +771,15 @@ async function sendInitialHandoff(
       return baseClient.resolveCustomer(operation);
     },
     populateFields: async (operation: Parameters<typeof baseClient.populateFields>[0]) => {
-      const intake = automaticOos || Object.keys(operation.fields).length ? await originalIntake() : null;
-      const mcTag = intake ? extractFubMcTag(intake.fields) : null;
+      if (!automaticOos && !Object.keys(operation.fields).length) return baseClient.populateFields(operation);
+      const intake = await originalIntake();
+      let mcTag = intake ? extractFubMcTag(intake.fields) : null;
+      if (!intake && live && !automatic && loaded.inboundMessageId) {
+        mcTag = extractLegacyFubMcTag(referral.initialNotes);
+      }
       const populated = await baseClient.populateFields({
         ...operation,
-        fields: intake ? { ...intake.fields, ...operation.fields } : operation.fields,
+        fields: intake && !loaded.hideIntakeEmail ? { ...intake.fields, ...operation.fields } : operation.fields,
         ...(mcTag ? { tags: Array.from(new Set([...(operation.tags ?? []), mcTag])) } : {}),
       });
       // Only the verified intake acronym may be restored on a later pairing.
@@ -771,8 +793,12 @@ async function sendInitialHandoff(
         summaryPromise ??= summarizeFubReferralNotes(loaded.referralNotesSummary, clientName);
         return baseClient.addNote({ ...operation, note: await summaryPromise });
       }
-      const intake = operation.note.key === note.key ? await originalIntake() : null;
-      return baseClient.addNote({ ...operation, note: intake ? { ...operation.note, label: 'Original Referrio intake email', body: intake.note } : operation.note });
+      const intake = !loaded.hideIntakeEmail && operation.note.key === note.key ? await originalIntake() : null;
+      if (!intake?.note.trim()) return baseClient.addNote(operation);
+      return baseClient.addNote({
+        ...operation,
+        note: { ...operation.note, label: 'Original Referrio intake email', body: intake.note },
+      });
     },
   };
   let result: MockFubApprovalResult;

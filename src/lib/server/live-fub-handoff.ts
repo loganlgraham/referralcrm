@@ -172,26 +172,15 @@ export function createLiveFubClient(fubUserId: number): MockFubClient {
 
 type Original = {
   referralId?: unknown;
-  from?: string;
-  to?: string[];
-  cc?: string[];
-  subject?: string;
-  receivedAt?: Date | string;
   text?: string;
   html?: string;
-  attachmentNames?: string[];
   fields?: Array<{ label: string; value: string }>;
 };
 
-export async function readIntakeForHandoff(messageId: string, requiredReferralId?: string) {
-  let original =
-    await InboundReferralMessage.findById(messageId).lean<Original>();
-  // New email sends must use their own archived message, even in the isolated fixture.
-  if (requiredReferralId && String(original?.referralId) !== requiredReferralId) {
-    throw new Error('The original email does not match this referral.');
-  }
-  if (!original) {
-    // Records imported before original emails were archived carry their Resend receiving ID.
+// Pre-archive imports have only a receiving ID. Resend may no longer have the
+// message, but a manual push can still use the referral saved in Referrio.
+async function readLegacyEmail(messageId: string): Promise<Original | null> {
+  try {
     const res = await fetch(
       'https://api.resend.com/emails/receiving/' +
         encodeURIComponent(messageId),
@@ -202,26 +191,33 @@ export async function readIntakeForHandoff(messageId: string, requiredReferralId
         signal: AbortSignal.timeout(8000),
       },
     );
-    if (!res.ok)
-      throw new Error('The original intake email could not be retrieved.');
+    if (!res.ok) return null;
     const payload = await res.json();
     const email = payload.data ?? payload;
-    if (email.id !== messageId)
-      throw new Error('The original intake email could not be verified.');
-    original = {
-      from: email.from,
-      to: email.to,
-      cc: email.cc,
-      subject: email.subject,
-      text: email.text,
-      html: email.html,
-      receivedAt: email.created_at,
-      attachmentNames: email.attachments?.map(
-        (a: { filename: string }) => a.filename,
-      ),
+    if (email.id !== messageId) return null;
+    return {
+      text: typeof email.text === 'string' ? email.text : undefined,
+      html: typeof email.html === 'string' ? email.html : undefined,
     };
+  } catch {
+    return null;
   }
-  const body = cleanFubIntakeBody(original.text?.trim() || original.html || '');
+}
+
+export async function readIntakeForHandoff(messageId: string, referralId: string, mode: 'automatic' | 'manual') {
+  const archived = await InboundReferralMessage.findById(messageId).lean<Original | null>();
+  // Automatic sends must prove ownership before creating a contact. A manual
+  // send may look up an older message only when there is no archive at all.
+  if (archived && String(archived.referralId) !== referralId) {
+    // A replay of a pre-archive delivery can reserve a different referral ID.
+    if (mode === 'manual') return null;
+    throw new Error('The original email does not match this referral.');
+  }
+  if (!archived && mode === 'automatic') throw new Error('The original email is missing.');
+  const original = archived ?? await readLegacyEmail(messageId);
+  if (!original) return null;
+  const body = cleanFubIntakeBody(original.text ?? '') || cleanFubIntakeBody(original.html ?? '');
+  if (mode === 'manual' && !body && !original.fields?.length) return null;
   const fields = Object.fromEntries(
     (original.fields ?? []).map(({ label, value }) => [label, value]),
   );

@@ -88,7 +88,16 @@ it.each(['AHA_OOS', 'AGIT'] as const)('checks the complete tag set returned by a
 it.each([null, { referralId: 'another' }])('refuses a missing or mismatched archive for an automatic handoff', async archived => {
   global.fetch = jest.fn();
   (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: async () => archived });
-  await expect(readIntakeForHandoff('email', 'referral')).rejects.toThrow(/does not match/);
+  await expect(readIntakeForHandoff('email', 'referral', 'automatic')).rejects.toThrow(/does not match|missing/);
+  expect(global.fetch).not.toHaveBeenCalled();
+});
+
+it('discards a mismatched archive on a manual push without reading the same message from Resend', async () => {
+  global.fetch = jest.fn();
+  (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: async () => ({
+    referralId: 'another', text: 'Private', fields: [{ label: 'MC', value: 'WrongM' }],
+  }) });
+  await expect(readIntakeForHandoff('email', 'referral', 'manual')).resolves.toBeNull();
   expect(global.fetch).not.toHaveBeenCalled();
 });
 
@@ -204,13 +213,14 @@ it('does not apply an automation restriction code to other handoff operations', 
 
 it('exports only the cleaned archived intake body and preserves archived field mappings', async () => {
   (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: jest.fn().mockResolvedValue({
+    referralId: 'referral',
     from: 'intake@example.test', to: ['import@example.test'], cc: ['staff@example.test'],
     receivedAt: '2026-12-04T20:59:55.861Z', subject: 'Add Contact', attachmentNames: ['document.pdf'],
     text: 'First Name: Taylor\nNotes: Ready to buy\n\n\n[https://u123.ct.sendgrid.net/wf/open?upn=tracker]',
     fields: [{ label: 'First Name', value: 'Taylor' }],
   }) });
   global.fetch = jest.fn();
-  await expect(readIntakeForHandoff('archived-id')).resolves.toEqual({
+  await expect(readIntakeForHandoff('archived-id', 'referral', 'manual')).resolves.toEqual({
     fields: { 'First Name': 'Taylor' }, note: 'First Name: Taylor\nNotes: Ready to buy',
   });
   expect(global.fetch).not.toHaveBeenCalled();
@@ -222,8 +232,20 @@ it('cleans the older Resend intake fallback and extracts fields from HTML-only b
     id: 'resend-id', from: 'intake@example.test', to: ['import@example.test'], subject: 'Add Contact',
     text: '  ', html: '<p>First Name: Taylor</p><p>Source: JasonR</p><p>Notes: Ready &amp; waiting</p><img src="https://u123.ct.sendgrid.net/wf/open?upn=tracker">',
   } }));
-  await expect(readIntakeForHandoff('resend-id')).resolves.toEqual({
+  await expect(readIntakeForHandoff('resend-id', 'referral', 'manual')).resolves.toEqual({
     fields: { 'First Name': 'Taylor', Source: 'JasonR', Notes: 'Ready & waiting' },
     note: 'First Name: Taylor\nSource: JasonR\nNotes: Ready & waiting',
   });
+});
+
+it.each([
+  ['unavailable', async () => new Response(null, { status: 404 })],
+  ['timed out', async () => { throw new Error('Timeout'); }],
+  ['unverified', async () => Response.json({ id: 'other-message', text: 'Source: WrongM' })],
+  ['empty after cleanup', async () => Response.json({ id: 'old-email', text: '<p> </p>' })],
+] as const)('allows a manual handoff to use saved details when the older email is %s', async (_, fetchEmail) => {
+  (InboundReferralMessage.findById as jest.Mock).mockReturnValue({ lean: async () => null });
+  global.fetch = jest.fn(fetchEmail);
+  await expect(readIntakeForHandoff('old-email', 'referral', 'manual')).resolves.toBeNull();
+  expect(global.fetch).toHaveBeenCalledTimes(1);
 });

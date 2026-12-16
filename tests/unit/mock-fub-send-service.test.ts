@@ -200,7 +200,7 @@ describe('mock FUB approval preview service', () => {
     }));
     (readIntakeForHandoff as jest.Mock).mockResolvedValueOnce({ fields: { mc: 'ChrisL' }, note: 'Original intake' });
     await expect(client.populateFields({ fields: {}, personId: 42 })).resolves.toMatchObject({ mcTag: 'ChrisL' });
-    expect(readIntakeForHandoff).toHaveBeenCalledWith('message-1', actor.referralId);
+    expect(readIntakeForHandoff).toHaveBeenCalledWith('message-1', actor.referralId, 'automatic');
     expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({ tags: ['ChrisL'] }));
   });
 
@@ -614,6 +614,8 @@ describe('mock FUB approval preview service', () => {
     expect(handoff.referralNotesSummary.body).toContain('Note author: Kristen Truong\n• Client needs help with a FSBO contract.');
     expect(handoff.referralNotesSummary.body).toContain('Follow up Friday');
     expect(handoff.referralNotesSummary.body).not.toMatch(/Private details|Legacy private/);
+    expect(handoff.note.body).not.toContain('Legacy private');
+    expect(handoff.intakeFields).not.toHaveProperty('initialNotes');
     expect(handoff.mortgageConsultantNote).toBeNull();
     expect(summarizeFubReferralNotes).not.toHaveBeenCalled();
     await dependencies.client.addNote({ personId: 42, note: handoff.referralNotesSummary, operationKey: 'summary' });
@@ -652,6 +654,46 @@ describe('mock FUB approval preview service', () => {
     (authorizeFubViewer as jest.Mock).mockResolvedValue({ role: 'admin', access: { ok: false } });
     await expect(sendOnPair('aaaaaaaaaaaaaaaaaaaaaaaa', session, agentId)).resolves.toMatchObject({ sent: false });
     expect(runMockFubApproval).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    { intake: null, expectedTag: 'ChristopherL', hidden: false },
+    { intake: { fields: { mc: 'JasonCr' }, note: '' }, expectedTag: 'JasonCr', hidden: false },
+    { intake: { fields: { mc: 'JasonR', notes: 'Private text' }, note: 'Private text' }, expectedTag: 'JasonR', hidden: true },
+  ])('uses the saved intake summary when the email is missing, blank or hidden ($expectedTag)', async ({ intake, expectedTag, hidden }) => {
+    (liveFubEnabled as jest.Mock).mockReturnValue(true);
+    (FubSendAttempt.findOne as jest.Mock).mockReturnValue(leanChain(null));
+    (readIntakeForHandoff as jest.Mock).mockResolvedValueOnce(intake);
+    referralFind.mockReturnValue(referralChain({
+      status: 'In Communication', inboundEmail: { messageId: 'old-email', channel: 'AHA' },
+      borrower: { name: 'Taylor Client', phone: '303-555-0100' }, lender: { name: 'Chris Leo' },
+      assignedAgent: { _id: agentId, name: 'Jordan Agent', ahaDesignation: 'AHA' },
+      source: 'MarketingX', estPurchasePriceCents: 45000000, lookingInZip: '01234',
+      initialNotes: 'MC: Chris Leo (source: ChristopherL)\n\nOriginal text',
+      notes: [
+        { authorRole: 'system', authorName: 'Inbound Email Import', content: hidden ? 'Private text' : 'Updated text', hiddenFromAgent: hidden },
+        { authorRole: 'admin', content: 'Call Friday' },
+      ],
+    }));
+    (runMockFubApproval as jest.Mock).mockResolvedValueOnce({ status: 'success', steps: [], personId: 42 });
+    const approvalKey = await previewKey();
+    await approveMockFubSend({ ...actor, approvalKey });
+    const [handoff, { client }] = (runMockFubApproval as jest.Mock).mock.calls[0];
+    await client.populateFields({ personId: 42, fields: handoff.intakeFields, customFields: handoff.customFields });
+    await client.addNote({ personId: 42, note: handoff.note });
+    expect(readIntakeForHandoff).toHaveBeenCalledTimes(1);
+    expect(readIntakeForHandoff).toHaveBeenCalledWith('old-email', actor.referralId, 'manual');
+    expect(liveClient.populateFields).toHaveBeenCalledWith(expect.objectContaining({
+      tags: [expectedTag], fields: expect.objectContaining({ estimatedPurchasePrice: '450000', referrioLookingInZip: '01234' }),
+    }));
+    const { note } = liveClient.addNote.mock.calls[0][0];
+    expect(note.label).toBe('Referrio AHA intake summary');
+    expect(note.body).toContain('Assigned Agent: Jordan Agent');
+    expect(note.body).toContain('Estimated Purchase Price: $450,000');
+    expect(note.referralUrl).toBe('https://referrio.app/referrals/' + actor.referralId);
+    expect(JSON.stringify([liveClient.populateFields.mock.calls, note])).not.toMatch(/Private text|Original text/);
+    if (!hidden) expect(note.body).toContain('Initial Notes: Updated text');
+    expect(handoff.referralNotesSummary.body).toContain('Call Friday');
   });
 
   it('assigns paired OOS customers to Kristen while retaining the selected Referrio agent and original intake', async () => {
@@ -707,6 +749,7 @@ describe('mock FUB approval preview service', () => {
     customerLinkFind.mockReturnValue(leanChain({ fubPersonId: 42 }));
     referralFind.mockReturnValue(referralChain({
       org: 'AHA', status: 'Paired', inboundEmail: { channel: 'AHA', messageId: 'unavailable-email' },
+      initialNotes: 'MC: Chris Leo (source: ChristopherL)',
       borrower: { firstName: 'Mary Ann', name: 'Mary Ann Client' }, lender: { name: 'Chris Leo' },
       buySideAgent: { _id: agentId, name: 'Selected Agent', ahaDesignation: 'AHA' },
     }));
