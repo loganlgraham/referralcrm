@@ -79,13 +79,13 @@ beforeEach(async () => {
   const createdAt = new Date(Date.now() - 3600000);
   const shared = { assignedAgent: agent, createdAt, clientType: 'Buyer', status: 'Active Lead' };
   await Referral.collection.insertMany([
-    { ...shared, _id: first, borrower: { name: 'Avery Adams', email: 'avery@example.com' }, lender: a, notes: [
+    { ...shared, _id: first, borrower: { name: 'Avery Adams', email: 'avery@example.com', phone: '+1 (720) 555-0123' }, lender: a, notes: [
       { content: 'We set up a showing for Friday.', createdAt },
       { authorRole: 'system', authorName: 'Inbound Email Import', content: 'Original MC instructions', createdAt: new Date(createdAt.getTime() - 60000) },
       { content: 'Secret note', createdAt, hiddenFromMc: true }
     ] },
-    { ...shared, _id: outside, borrower: { name: 'Outside Buyer', email: 'outside@example.com' }, lender: a, notes: [{ content: 'Other bank', createdAt }] },
-    { ...shared, borrower: { name: 'Blake Brooks', email: 'blake@example.com' }, lender: b }
+    { ...shared, _id: outside, borrower: { name: 'Outside Buyer', email: 'outside@example.com', phone: '3035550156' }, lender: a, notes: [{ content: 'Other bank', createdAt }] },
+    { ...shared, borrower: { name: 'Blake Brooks', email: 'blake@example.com', phone: '7195550145' }, lender: b }
   ]);
   await Payment.collection.insertOne({ referralId: outside, side: 'buy', status: 'under_contract', usedAfc: false });
 });
@@ -133,6 +133,33 @@ it('previews a single MC using only eligible notes, without sending or saving an
   expect(second.html).not.toMatch(/Avery Adams|Your month so far/);
   expect(mail).not.toHaveBeenCalled();
   expect(await McReferralSchedule.countDocuments()).toBe(0);
+});
+
+it('shows borrower contacts in both sections of previews and delivered emails without sending them to the summarizer', async () => {
+  await Referral.collection.insertOne({
+    lender: a, clientType: 'Buyer', status: 'Paired', assignedAgent: agent,
+    borrower: { name: 'Dana Gray', phone: '9705550134', email: ' dana@example.com ' },
+    createdAt: new Date(Date.now() - 20 * 86400000),
+  });
+  const { html } = await (await preview(request(forA))).json();
+  await send(request({ mcIds: [String(a)], includeMetrics: false }));
+  expect(mail).toHaveBeenCalledTimes(1);
+  const message = mail.mock.calls[0][0];
+  for (const part of [html, message.html, message.text]) {
+    const [recent, unchanged] = part.split('No changes ');
+    expect(recent).toContain('Avery Adams');
+    expect(recent).toContain('720-555-0123');
+    expect(recent).toContain('avery@example.com');
+    expect(recent).not.toMatch(/970-555-0134|dana@example\.com/);
+    expect(unchanged).toContain('Dana Gray');
+    expect(unchanged).toContain('970-555-0134');
+    expect(unchanged).toContain('dana@example.com');
+    expect(unchanged).not.toMatch(/720-555-0123|avery@example\.com/);
+    expect(part).not.toMatch(/719-555-0145|blake@example\.com|303-555-0156|outside@example\.com|mailto:|tel:|href=/i);
+  }
+  expect(global.fetch).toHaveBeenCalledTimes(2);
+  const requests = JSON.stringify((global.fetch as jest.Mock).mock.calls);
+  expect(requests).not.toMatch(/@example\.com|555[ .-]?01(?:11|23|34|45|56)/i);
 });
 
 it('credits the actual outreach author in preview and delivery even if the model repeats the wrong actor', async () => {
@@ -234,10 +261,12 @@ it('preserves pending deliveries on rename, prevents unlocking a running job and
   expect(new Date((await resumed.json()).schedule.nextRunAt).getTime()).toBeGreaterThan(Date.now());
 });
 
-it.each(['hide', 'transfer', 'outside'])('discards a stale draft on a mid-summary change (%s)', async change => {
+it.each(['hide', 'transfer', 'outside', 'contact'])('discards a stale draft on a mid-summary change (%s)', async change => {
   global.fetch = jest.fn(async () => {
     if (change === 'outside') {
       await Payment.collection.insertOne({ referralId: first, side: 'buy', status: 'under_contract', usedAfc: false });
+    } else if (change === 'contact') {
+      await Referral.collection.updateOne({ _id: first }, { $set: { 'borrower.phone': '7205550167' } });
     } else {
       const fields = change === 'transfer' ? { lender: b } : { 'notes.0.hiddenFromMc': true };
       await Referral.collection.updateOne({ _id: first }, { $set: fields });

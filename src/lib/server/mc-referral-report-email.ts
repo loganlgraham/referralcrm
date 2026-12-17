@@ -12,10 +12,9 @@ import {
   EMAIL_ICON_PATH,
   EMAIL_WORDMARK_PATH,
 } from '@/lib/email-templates/tokens';
-import type { McReportEmailInput, McReportReferral } from '@/lib/mc-referral-report';
+import { reportPhone, type McReportEmailInput, type McReportReferral } from '@/lib/mc-referral-report';
 import { summarizeMcUpdates } from '@/lib/server/mc-referral-report-notes';
-import { formatNumber, formatPhoneNumber } from '@/utils/formatters';
-import { normalizePhoneNumber } from '@/utils/phone-utils';
+import { formatNumber } from '@/utils/formatters';
 
 const hostedBrand = {
   icon: `https://referrio.app${EMAIL_ICON_PATH}`,
@@ -64,21 +63,25 @@ function displayName(value: string, fallback: string) {
   return name && !/[:@]|\b[\w-]+\.[a-z]{2,}\b/i.test(name) ? name : fallback;
 }
 
-function agentContact(agent: McReportReferral['agent'], compact: boolean) {
-  if (!agent) return { text: 'Agent not assigned', html: 'Agent not assigned' };
-  const name = displayName(agent.name, 'Name unavailable');
-  const digits = normalizePhoneNumber(agent.phone);
-  const phone = digits?.length === 10 ? formatPhoneNumber(digits) : '';
-  const email = z.string().trim().email().safeParse(agent.email);
+function contactLine(row: McReportReferral, role: 'buyer' | 'agent') {
+  const compact = !row.changed;
+  const contact = role === 'buyer' ? { phone: row.borrowerPhone, email: row.borrowerEmail } : row.agent;
+  if (!contact) return { text: 'Agent not assigned', html: 'Agent not assigned' };
+  const agent = role === 'agent' && row.agent ? displayName(row.agent.name, 'Name unavailable') : '';
+  const phone = reportPhone(contact.phone);
+  const email = z.string().trim().email().safeParse(contact.email);
   const address = email.success ? email.data : '';
+  if (!agent && !phone && !address) return { text: '', html: '' };
   const separator = '<span style="color:#8696a9;padding:0 6px">·</span>';
+  const showEmailSeparator = !compact && Boolean(agent || phone);
+  const details = [phone, address].filter(Boolean).join(' · ');
   return {
-    text: [`Agent ${name}`, phone, address].filter(Boolean).join(' · '),
+    text: agent ? [`Agent ${agent}`, details].filter(Boolean).join(' · ') : `Buyer ${details}`,
     html: [
-      `Agent <strong style="color:#26374d;font-weight:600">${escapeHtml(name)}</strong>`,
-      phone && `${separator}<span style="white-space:nowrap">${phone}</span>`,
-      address && !compact ? `<span class="email-separator">${separator}</span>` : '',
-      address && `<span class="email" style="${compact ? 'display:block;' : ''}word-break:break-word;overflow-wrap:anywhere">${escapeHtml(address)}</span>`,
+      agent ? `Agent <strong style="color:#26374d;font-weight:600">${escapeHtml(agent)}</strong>` : compact ? '' : 'Buyer ',
+      phone && `${agent ? separator : ''}<span style="white-space:nowrap">${phone}</span>`,
+      address && showEmailSeparator ? `<span class="email-separator">${separator}</span>` : '',
+      address && `<span${showEmailSeparator ? ' class="email"' : ''} style="${compact ? 'display:block;' : ''}word-break:break-word;overflow-wrap:anywhere">${escapeHtml(address)}</span>`,
     ].join(''),
   };
 }
@@ -105,25 +108,29 @@ function renderReferral(
   const updated = row.updatedAt ? dateLabel(row.updatedAt, now) : '';
   const closingDay = operationalClosingDay(row.closingDate);
   const closing = closingDay ? 'Closing ' + dateLabel(new Date(closingDay + 'T12:00:00Z'), now) : '';
-  const contact = agentContact(row.agent, !row.changed);
+  const buyer = contactLine(row, 'buyer');
+  const agent = contactLine(row, 'agent');
   const text = [
     name,
     [row.stage, closing, updated && 'Updated ' + updated].filter(Boolean).join(' · '),
     recap?.summary,
     recap?.request,
-    contact.text,
+    buyer.text,
+    agent.text,
   ].filter(Boolean).join('\n');
   const contactStyle = 'font-size:13px;line-height:20px;color:#4f5c6d';
+  const buyerContact = buyer.html ? `<div style="${contactStyle}">${buyer.html}</div>` : '';
   if (!row.changed) {
     const border = index ? 'border-top:' + divider + ';' : '';
     const details = [row.stage, updated, closing].filter(Boolean).join(' · ');
     return { text, html: `
       <tr>
-        <td class="buyer" width="44%" style="${border}padding:12px 0;font-size:14px;line-height:21px">
+        <td class="buyer" width="44%" valign="top" style="${border}padding:12px 0;font-size:14px;line-height:21px">
           <strong style="font-weight:600">${escapeHtml(name)}</strong>
           <div style="${caption}">${escapeHtml(details)}</div>
+          ${buyerContact}
         </td>
-        <td class="agent" style="${border}padding:12px 0 12px 8px;${contactStyle}">${contact.html}</td>
+        <td class="agent" valign="top" style="${border}padding:12px 0 12px 8px;${contactStyle}">${agent.html}</td>
       </tr>` };
   }
   const tag = row.closingDate || row.stage === 'Under Contract'
@@ -142,7 +149,8 @@ function renderReferral(
       </div>
       ${recap ? `<p style="margin:0 0 10px;color:#354459;font-size:15px;line-height:22px">${escapeHtml(recap.summary)}</p>` : ''}
       ${request ? `<div style="background:#fff8e8;color:#634009;padding:9px 12px;font-size:14px;line-height:20px;border-radius:7px;margin-bottom:12px">${request}</div>` : ''}
-      <div style="${contactStyle}">${contact.html}</div>
+      ${buyerContact}
+      <div style="${contactStyle}">${agent.html}</div>
     </div>` };
 }
 
@@ -165,7 +173,7 @@ export async function buildMcReferralReportEmail(input: McReportEmailInput, bran
   const unchanged = referrals.filter(row => !row.changed).map((row, i) => renderReferral(row, now, undefined, i));
   const weekly = cadence === 'weekly' &&
     differenceInCalendarDays(utcToZonedTime(now, TIME_ZONE), utcToZonedTime(since, TIME_ZONE)) === 7;
-  const period = weekly ? 'this week' : 'since ' + dateLabel(since, now);
+  const period = weekly ? 'last week' : 'since ' + dateLabel(since, now);
   const intro = referrals.length ? `${greeting} Here’s what changed for your buyers ${period}.` : `${greeting} You have no open referrals to report.`;
   const snapshot = stats([
     ['Open referrals', referrals.length],

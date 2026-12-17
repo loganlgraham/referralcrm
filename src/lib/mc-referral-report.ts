@@ -1,4 +1,6 @@
 import type { ScheduledReportCadence } from '@/models/scheduled-report';
+import { formatPhoneNumber } from '@/utils/formatters';
+import { normalizePhoneNumber } from '@/utils/phone-utils';
 
 export type McReportRecipient = { id: string; name: string; email: string };
 export type McReportResult = { sent: number; skipped: number; failed: number };
@@ -17,6 +19,8 @@ export type McReportSchedule = {
 export type McReportReferral = {
   id: string;
   borrower: string;
+  borrowerPhone: string | null;
+  borrowerEmail: string | null;
   stage: string;
   agent: { name: string; phone: string | null; email: string | null } | null;
   closingDate: Date | null;
@@ -33,3 +37,8 @@ export type McReportEmailInput = McReportData & {
   cadence: ScheduledReportCadence | 'one-time';
   since: Date;
 };
+
+export function reportPhone(value?: string | null) {
+  const digits = typeof value === 'string' ? normalizePhoneNumber(value) : null;
+  return digits?.length === 10 ? formatPhoneNumber(digits) : null;
+}

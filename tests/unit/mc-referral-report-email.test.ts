@@ -14,6 +14,8 @@ const summary = 'David narrowed his search to two homes in Parker.';
 const buyer: McReportReferral = {
   id: '1',
   borrower: 'David Martinez',
+  borrowerPhone: '+1 (303) 555-0141',
+  borrowerEmail: ' david@example.com ',
   agent: { name: 'Amanda Wilson', email: 'amanda@example.com', phone: '+1 (720) 555-0138' },
   stage: 'Active Lead',
   closingDate: null,
@@ -34,6 +36,8 @@ const other: McReportReferral = {
   ...buyer,
   id: '2',
   borrower: 'Nina & Chris',
+  borrowerPhone: '9705550152',
+  borrowerEmail: 'nina@example.com',
   changed: false,
   updatedAt: new Date('2026-12-04T12:00:00Z'),
   closingDate: new Date('2026-12-28T00:00:00Z'),
@@ -127,7 +131,7 @@ it('does not guess at missing attribution or turn planned outreach into complete
   expect(text).not.toMatch(/Kristen Truong|Logan Graham|Amanda Wilson called/);
 });
 
-it('renders the approved activity, compact list, agent details and optional performance with no links', async () => {
+it('renders buyer and agent details in both sections, with optional performance and no links', async () => {
   (global.fetch as jest.Mock).mockResolvedValue(completion({ summary, request: request.replace(/,/g, ''), evidence }));
   const { subject, html, text } = await buildMcReferralReportEmail(input);
   expect(subject).toBe('Your weekly referral update | December 14, 2026');
@@ -135,22 +139,28 @@ it('renders the approved activity, compact list, agent details and optional perf
   expect(html).not.toMatch(/<a\b|<button|href=|mailto:|tel:|localhost|false|undefined/i);
   expect(text).not.toMatch(/https?:|www\./i);
   expect(html).toContain('Nina &amp; Chris');
-  expect(text).toContain('2 open referrals · 1 updated this week · 1 closing within 14 days');
+  expect(text).toContain('2 open referrals · 1 updated last week · 1 closing within 14 days');
   expect(text).toContain(request);
+  expect(text).toContain('Buyer 303-555-0141 · david@example.com\nAgent Amanda Wilson');
+  expect(text).toContain('Buyer 970-555-0152 · nina@example.com\nAgent Laura Chen');
   expect(html).toContain('compare monthly payments at <strong>$425,000</strong>');
   for (const body of [text, html]) {
-    expect(body).toContain('Good morning, Chris.');
+    expect(body).toContain('Good morning, Chris. Here’s what changed for your buyers last week.');
+    expect(body).toMatch(/updated last week/i);
+    expect(body).not.toMatch(/this week/i);
     expect(body).toContain('Dec 13');
     expect(body).toContain('Active Lead');
     expect(body).toContain(summary);
+    expect(body).toMatch(/David Martinez[\s\S]*303-555-0141[\s\S]*david@example\.com[\s\S]*Amanda Wilson/);
+    expect(body).toMatch(/Nina[\s\S]*970-555-0152[\s\S]*nina@example\.com[\s\S]*Laura Chen/);
     expect(body).toContain('Amanda Wilson');
     expect(body).toContain('amanda@example.com');
     expect(body).toContain('720-555-0138');
     expect(body).toContain('Laura Chen');
     expect(body).toContain('laura@example.com');
     expect(body).toContain('303-555-0123');
-    expect(body.indexOf('Recent activity')).toBeLessThan(body.indexOf('No changes this week'));
-    expect(body.indexOf('No changes this week')).toBeLessThan(body.indexOf('Nina'));
+    expect(body.indexOf('Recent activity')).toBeLessThan(body.indexOf('No changes last week'));
+    expect(body.indexOf('No changes last week')).toBeLessThan(body.indexOf('Nina'));
     expect(body).toContain('Closing Dec 28');
     expect(body).toContain('Your month so far');
     expect(body).toContain('Dec 1–14, 2026');
@@ -163,6 +173,24 @@ it('renders the approved activity, compact list, agent details and optional perf
   expect(sent).toContain(evidence);
   expect(sent).not.toMatch(/Private note|Unchanged note|Cobwr|Taylor|123-45|1234 Main|example|012345|555-|Wilson|Nina|Martinez/);
   expect(options.signal).toBeInstanceOf(AbortSignal);
+});
+
+it.each([true, false])('omits missing and invalid buyer details without losing the agent (changed=%s)', async changed => {
+  const referrals = [
+    { ...buyer, changed, notes: [], borrowerEmail: null },
+    { ...other, changed, notes: [], borrowerPhone: null },
+    { ...buyer, changed, notes: [], id: '3', borrower: 'Pat Lee', borrowerPhone: '123', borrowerEmail: 'bad address' },
+  ];
+  const { html, text } = await buildMcReferralReportEmail({ ...input, referrals });
+  expect(text).toContain('Buyer 303-555-0141\nAgent Amanda Wilson');
+  expect(text).toContain('Buyer nina@example.com\nAgent Laura Chen');
+  expect(text.split('Pat Lee')[1]).not.toContain('Buyer');
+  for (const body of [html, text]) {
+    expect(body).toContain('303-555-0141');
+    expect(body).toContain('nina@example.com');
+    expect(body).not.toMatch(/david@example\.com|970-555-0152|bad address|Buyer 123|undefined|null/);
+    expect(body.split('Pat Lee')[1]).toContain('amanda@example.com');
+  }
 });
 
 it.each(['no key', 'no response', 'invalid', 'incomplete', 'link', 'unsupported price', 'contact'])(

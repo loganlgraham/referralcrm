@@ -3,15 +3,13 @@ import { Types } from 'mongoose';
 import { DEAL_STATUS_LABELS, type DealStatus } from '@/constants/deals';
 import { isTerminalReferralStatus, normalizeReferralStatus } from '@/constants/referrals';
 import { resolveReportDateRange } from '@/lib/dashboard-report-config';
-import type { McReportData, McReportReferral } from '@/lib/mc-referral-report';
+import { reportPhone, type McReportData, type McReportReferral } from '@/lib/mc-referral-report';
 import { isNoteVisibleTo, type ReferralNoteLike } from '@/lib/referral-activity';
 import { getReferralTimeframeAnchor } from '@/lib/server/dashboard/timeframe';
 import { isDealClosedInWindow, resolveDealClosingDate } from '@/lib/server/dashboard-math';
 import { Activity } from '@/models/activity';
 import { Agent } from '@/models/agent';
 import { Referral, type ReferralDocument } from '@/models/referral';
-import { formatPhoneNumber } from '@/utils/formatters';
-import { normalizePhoneNumber } from '@/utils/phone-utils';
 
 type Purchase = {
   _id: Types.ObjectId;
@@ -33,7 +31,7 @@ type SourceReferral = Pick<ReferralDocument,
   '_id' | 'lender' | 'deletedAt' | 'createdAt' | 'referralDate' | 'clientType' | 'dealSide' |
   'status' | 'buyStatus' | 'statusLastUpdated' | 'assignedAgent' | 'buySideAgent'
 > & {
-  borrower?: { name?: string; firstName?: string; lastName?: string };
+  borrower?: { name?: string; firstName?: string; lastName?: string; phone?: string | null; email?: string | null };
   notes?: SourceNote[];
   audit?: { field: string; timestamp: Date }[];
   payments: Purchase[];
@@ -128,10 +126,9 @@ function visibleActivity(
 
 function contact(agent?: Contact): McReportReferral['agent'] {
   if (!agent) return null;
-  const digits = normalizePhoneNumber(agent.phone);
   return {
     name: agent.name?.trim() || 'Assigned agent',
-    phone: digits?.length === 10 ? formatPhoneNumber(digits) : null,
+    phone: reportPhone(agent.phone),
     email: agent.email?.trim() || null
   };
 }
@@ -146,7 +143,8 @@ export async function loadMcReferralReportData(request: ReportRequest): Promise<
     { $project: {
       lender: 1, createdAt: 1, referralDate: 1, clientType: 1, dealSide: 1, status: 1, buyStatus: 1,
       statusLastUpdated: 1, assignedAgent: 1, buySideAgent: 1,
-      'borrower.name': 1, 'borrower.firstName': 1, 'borrower.lastName': 1, 'audit.field': 1, 'audit.timestamp': 1,
+      'borrower.name': 1, 'borrower.firstName': 1, 'borrower.lastName': 1,
+      'borrower.phone': 1, 'borrower.email': 1, 'audit.field': 1, 'audit.timestamp': 1,
       // The import copies the MC's own intake email into notes. Remove it
       // before using note dates for activity or sending text for a recap.
       notes: { $map: {
@@ -225,6 +223,8 @@ export async function loadMcReferralReportData(request: ReportRequest): Promise<
     return {
       id,
       borrower: borrower?.name?.trim() || [borrower?.firstName, borrower?.lastName].filter(Boolean).join(' ') || 'Unnamed buyer',
+      borrowerPhone: reportPhone(borrower?.phone),
+      borrowerEmail: typeof borrower?.email === 'string' ? borrower.email.trim() || null : null,
       stage: row.stage,
       closingDate: row.active ? resolveDealClosingDate(row.active) : null,
       agent: contact(contacts.get(String(row.agentId))),

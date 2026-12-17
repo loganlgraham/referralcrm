@@ -52,6 +52,7 @@ async function add(name: string, fields: object = {}, deals: object[] = []) {
 
 it('reports the current MC’s full open list, newest first, without private notes or private activity signals', async () => {
   const buyer = await add('Recent', {
+    borrower: { name: 'Recent', phone: '+1 (720) 555-0123', email: ' recent@example.com ' },
     assignedAgent: agent, initialNotes: 'Private initial note', updatedAt: now,
     notes: [
       { content: 'Older plan', createdAt: old },
@@ -60,12 +61,13 @@ it('reports the current MC’s full open list, newest first, without private not
     ],
   });
   await add('Unchanged', {
+    borrower: { name: 'Unchanged', phone: '9705550134', email: 'unchanged@example.com' },
     updatedAt: now, notes: [{ content: 'Private only', hiddenFromMc: true, createdAt: now }],
     audit: [{ field: 'update', timestamp: now, newValue: 'Private details' }],
   });
   await add('At boundary', { statusLastUpdated: since });
   await add('Assigned today', { audit: [{ field: 'lender', timestamp: now }] });
-  await add('Just received', { createdAt: recent, status: 'New Lead', origin: 'agent' });
+  await add('Just received', { borrower: { name: 'Just received' }, createdAt: recent, status: 'New Lead', origin: 'agent' });
   await add('Transferred away', { lender: other, audit: [{ field: 'lender', previousValue: lender }] });
   await add('Deleted', { deletedAt: now, createdAt: recent });
   await add('Listing', { clientType: 'Seller', createdAt: recent });
@@ -78,11 +80,14 @@ it('reports the current MC’s full open list, newest first, without private not
   expect(data.referrals.map(row => row.changed)).toEqual([true, true, true, false, false]);
   expect(data.referrals[1]).toEqual({
     id: String(buyer), borrower: 'Recent', stage: 'Active Lead', closingDate: null, changed: true, updatedAt: recent,
+    borrowerPhone: '720-555-0123', borrowerEmail: 'recent@example.com',
     notes: [{ content: 'New plan', createdAt: recent }, { content: 'Older plan', createdAt: old }],
     agent: { name: 'Jordan Agent', phone: '303-555-0102', email: 'jordan@example.com' },
   });
-  expect(data.referrals[2]).toMatchObject({ stage: 'New Lead', agent: null });
-  expect(data.referrals[4]).toMatchObject({ updatedAt: old, notes: [] });
+  expect(data.referrals[2]).toMatchObject({ stage: 'New Lead', agent: null, borrowerPhone: null, borrowerEmail: null });
+  expect(data.referrals[4]).toMatchObject({
+    updatedAt: old, notes: [], borrowerPhone: '970-555-0134', borrowerEmail: 'unchanged@example.com',
+  });
   expect(JSON.stringify(data)).not.toContain('Private');
   expect(data.metrics).toEqual({ newReferrals: 1, newContracts: 0, closings: 0 });
   expect(await run()).toEqual(data);
