@@ -65,24 +65,25 @@ function displayName(value: string, fallback: string) {
 
 function contactLine(row: McReportReferral, role: 'buyer' | 'agent') {
   const compact = !row.changed;
-  const contact = role === 'buyer' ? { phone: row.borrowerPhone, email: row.borrowerEmail } : row.agent;
+  const contact = role === 'buyer' ? { name: row.borrower, phone: row.borrowerPhone, email: row.borrowerEmail } : row.agent;
   if (!contact) return { text: 'Agent not assigned', html: 'Agent not assigned' };
-  const agent = role === 'agent' && row.agent ? displayName(row.agent.name, 'Name unavailable') : '';
+  const isAgent = role === 'agent';
+  const name = displayName(contact.name, 'Name unavailable');
   const phone = reportPhone(contact.phone);
   const email = z.string().trim().email().safeParse(contact.email);
   const address = email.success ? email.data : '';
-  if (!agent && !phone && !address) return { text: '', html: '' };
   const separator = '<span style="color:#8696a9;padding:0 6px">·</span>';
-  const showEmailSeparator = !compact && Boolean(agent || phone);
-  const details = [phone, address].filter(Boolean).join(' · ');
+  const details = [
+    phone && `<span style="white-space:nowrap">${separator}${phone}</span>`,
+    address && !compact ? `<span class="email-separator">${separator}</span>` : '',
+    address && `<span class="email" style="${compact ? 'display:block;' : ''}word-break:break-word;overflow-wrap:anywhere">${escapeHtml(address)}</span>`,
+  ].join('');
+  const label = isAgent
+    ? `Agent <strong style="color:#26374d;font-weight:600">${escapeHtml(name)}</strong>`
+    : `<strong style="font-weight:600">${escapeHtml(name)}</strong>`;
   return {
-    text: agent ? [`Agent ${agent}`, details].filter(Boolean).join(' · ') : `Buyer ${details}`,
-    html: [
-      agent ? `Agent <strong style="color:#26374d;font-weight:600">${escapeHtml(agent)}</strong>` : compact ? '' : 'Buyer ',
-      phone && `${agent ? separator : ''}<span style="white-space:nowrap">${phone}</span>`,
-      address && showEmailSeparator ? `<span class="email-separator">${separator}</span>` : '',
-      address && `<span${showEmailSeparator ? ' class="email"' : ''} style="${compact ? 'display:block;' : ''}word-break:break-word;overflow-wrap:anywhere">${escapeHtml(address)}</span>`,
-    ].join(''),
+    text: [isAgent ? 'Agent ' + name : name, phone, address].filter(Boolean).join(' · '),
+    html: label + (details ? `<span style="font-size:13px;font-weight:400;letter-spacing:normal;color:#4f5c6d">${details}</span>` : ''),
   };
 }
 
@@ -104,31 +105,27 @@ function renderReferral(
   recap: { summary: string; request?: string } | undefined,
   index: number,
 ) {
-  const name = displayName(row.borrower, 'Buyer');
   const updated = row.updatedAt ? dateLabel(row.updatedAt, now) : '';
   const closingDay = operationalClosingDay(row.closingDate);
   const closing = closingDay ? 'Closing ' + dateLabel(new Date(closingDay + 'T12:00:00Z'), now) : '';
   const buyer = contactLine(row, 'buyer');
   const agent = contactLine(row, 'agent');
   const text = [
-    name,
+    buyer.text,
     [row.stage, closing, updated && 'Updated ' + updated].filter(Boolean).join(' · '),
     recap?.summary,
     recap?.request,
-    buyer.text,
     agent.text,
   ].filter(Boolean).join('\n');
   const contactStyle = 'font-size:13px;line-height:20px;color:#4f5c6d';
-  const buyerContact = buyer.html ? `<div style="${contactStyle}">${buyer.html}</div>` : '';
   if (!row.changed) {
     const border = index ? 'border-top:' + divider + ';' : '';
     const details = [row.stage, updated, closing].filter(Boolean).join(' · ');
     return { text, html: `
       <tr>
         <td class="buyer" width="44%" valign="top" style="${border}padding:12px 0;font-size:14px;line-height:21px">
-          <strong style="font-weight:600">${escapeHtml(name)}</strong>
+          ${buyer.html}
           <div style="${caption}">${escapeHtml(details)}</div>
-          ${buyerContact}
         </td>
         <td class="agent" valign="top" style="${border}padding:12px 0 12px 8px;${contactStyle}">${agent.html}</td>
       </tr>` };
@@ -140,7 +137,7 @@ function renderReferral(
   return { text, html: `
     <div style="padding:${index ? 19 : 16}px 0 20px;border-bottom:${divider}">
       ${table}><tr>
-        <td><h3 style="margin:0;font-weight:600;font-size:17px;line-height:23px;letter-spacing:-.22px">${escapeHtml(name)}</h3></td>
+        <td><h3 style="margin:0;font-weight:600;font-size:17px;line-height:23px;letter-spacing:-.22px">${buyer.html}</h3></td>
         <td align="right" valign="top" style="${caption};white-space:nowrap;padding:2px 0 0 6px;font-weight:500">${updated}</td>
       </tr></table>
       <div style="margin:6px 0 10px;font-size:13px;line-height:20px">
@@ -149,7 +146,6 @@ function renderReferral(
       </div>
       ${recap ? `<p style="margin:0 0 10px;color:#354459;font-size:15px;line-height:22px">${escapeHtml(recap.summary)}</p>` : ''}
       ${request ? `<div style="background:#fff8e8;color:#634009;padding:9px 12px;font-size:14px;line-height:20px;border-radius:7px;margin-bottom:12px">${request}</div>` : ''}
-      ${buyerContact}
       <div style="${contactStyle}">${agent.html}</div>
     </div>` };
 }

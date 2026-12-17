@@ -138,11 +138,13 @@ it('renders buyer and agent details in both sections, with optional performance 
   expect(html).toContain('https://referrio.app/brand/email-wordmark.png');
   expect(html).not.toMatch(/<a\b|<button|href=|mailto:|tel:|localhost|false|undefined/i);
   expect(text).not.toMatch(/https?:|www\./i);
-  expect(html).toContain('Nina &amp; Chris');
+  const visible = html.replace(/<[^>]*>/g, '');
+  expect(visible).toContain('David Martinez·303-555-0141·david@example.com');
+  expect(visible).toContain('Nina &amp; Chris·970-555-0152nina@example.com');
   expect(text).toContain('2 open referrals · 1 updated last week · 1 closing within 14 days');
   expect(text).toContain(request);
-  expect(text).toContain('Buyer 303-555-0141 · david@example.com\nAgent Amanda Wilson');
-  expect(text).toContain('Buyer 970-555-0152 · nina@example.com\nAgent Laura Chen');
+  expect(text).toContain('David Martinez · 303-555-0141 · david@example.com\nActive Lead');
+  expect(text).toContain('Nina & Chris · 970-555-0152 · nina@example.com\nUnder Contract');
   expect(html).toContain('compare monthly payments at <strong>$425,000</strong>');
   for (const body of [text, html]) {
     expect(body).toContain('Good morning, Chris. Here’s what changed for your buyers last week.');
@@ -182,9 +184,9 @@ it.each([true, false])('omits missing and invalid buyer details without losing t
     { ...buyer, changed, notes: [], id: '3', borrower: 'Pat Lee', borrowerPhone: '123', borrowerEmail: 'bad address' },
   ];
   const { html, text } = await buildMcReferralReportEmail({ ...input, referrals });
-  expect(text).toContain('Buyer 303-555-0141\nAgent Amanda Wilson');
-  expect(text).toContain('Buyer nina@example.com\nAgent Laura Chen');
-  expect(text.split('Pat Lee')[1]).not.toContain('Buyer');
+  expect(text).toContain('David Martinez · 303-555-0141\nActive Lead');
+  expect(text).toContain('Nina & Chris · nina@example.com\nUnder Contract');
+  expect(text).toContain('Pat Lee\nActive Lead');
   for (const body of [html, text]) {
     expect(body).toContain('303-555-0141');
     expect(body).toContain('nina@example.com');
