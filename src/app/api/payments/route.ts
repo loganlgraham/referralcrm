@@ -19,6 +19,7 @@ import { connectMongo } from '@/lib/mongoose';
 import { Types, PipelineStage } from 'mongoose';
 
 import { Payment } from '@/models/payment';
+import { datedClosing } from '@/lib/contract-to-close';
 import { paymentSchema } from '@/utils/validators';
 import { getCurrentSession } from '@/lib/auth';
 import { canManageReferral } from '@/lib/rbac';
@@ -1087,6 +1088,13 @@ export async function POST(request: NextRequest): Promise<NextResponse> {
         }
       }
       referralForCreate.status = derivedStatus;
+      const closing = datedClosing(payment);
+      if (!isAgentOrigin && closing) {
+        referralForCreate.sla ??= {};
+        referralForCreate.sla.daysToClose = closing.days;
+        referralForCreate.sla.contractToCloseMinutes = closing.minutes;
+        referralForCreate.sla.lastClosedAt = payment.closingDate;
+      }
       referralUpdated = true;
     }
 
@@ -1673,6 +1681,15 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
     }
 
     const enteredUnderContract = referralStatusChanged && referral.status === 'Under Contract';
+    const closing = datedClosing(payment);
+    if (closing && !isAgentOrigin && !shouldMarkLost && (
+      payment.status !== previousStatus || hasClosingDateUpdate || parsed.data.underContractDate !== undefined
+    )) {
+      sla.daysToClose = closing.days;
+      sla.contractToCloseMinutes = closing.minutes;
+      sla.lastClosedAt = payment.closingDate;
+      slaChanged = true;
+    }
     if (parsed.data.status && parsed.data.status !== previousStatus && !isAgentOrigin) {
       const nextStatus = parsed.data.status as string;
 
@@ -1685,7 +1702,7 @@ export async function PATCH(request: NextRequest): Promise<NextResponse> {
         slaChanged = true;
       }
 
-      if (['closed', 'payment_sent', 'paid'].includes(nextStatus)) {
+      if (!closing && ['closed', 'payment_sent', 'paid'].includes(nextStatus)) {
         const underContractAt =
           toDate(sla.lastUnderContractAt) ??
           toDate(existingPayment.createdAt) ??

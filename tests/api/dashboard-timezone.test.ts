@@ -253,6 +253,29 @@ describe('report metric populations', () => {
     expect(body.main.summary.ahaOosDealsLostList).toHaveLength(1);
   });
 
+  it('uses a completed deal’s calendar dates over stale zero-day timing and ignores projected closings', async () => {
+    jest.useFakeTimers().setSystemTime(reportDate);
+    const referral = makeReferral({
+      status: 'Closed', createdAt: reportDate, referralDate: new Date('2026-01-08T18:00:00Z'), sla: { daysToClose: 0 },
+    });
+    referralsFixture = [referral];
+    const payment = {
+      referral, side: 'buy', usedAssignedAgent: true, usedAfc: true,
+      expectedAmountCents: 150_000, receivedAmountCents: 0, updatedAt: reportDate,
+    };
+    paymentsFixture = [
+      { ...payment, _id: new Types.ObjectId(), status: 'under_contract',
+        underContractDate: new Date('2026-01-12T07:00:00Z'), closingDate: new Date('2026-02-01T07:00:00Z') },
+      { ...payment, _id: new Types.ObjectId(), status: 'paid',
+        underContractDate: new Date('2026-02-11T07:00:00Z'), closingDate: new Date('2026-04-07T06:00:00Z') },
+    ];
+    const { admin } = await (await GET(new NextRequest('http://localhost/api/dashboard?timeframe=ytd'))).json();
+    expect(admin.totalReferrals).toBe(1);
+    expect(admin.averageDaysContractToClose).toBe(55);
+    expect(admin.slaAverages.daysToClose).toBe(55);
+    expect((await (await request()).json()).admin.totalReferrals).toBe(0);
+  });
+
   it('makes state revenue reconcile to received revenue and its trend', async () => {
     jest.useFakeTimers().setSystemTime(reportDate);
     const referral = makeReferral({ status: 'Closed' });

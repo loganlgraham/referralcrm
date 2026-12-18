@@ -71,6 +71,7 @@ import {
   type DealClosingDateInput
 } from '@/lib/server/dashboard-math';
 import { SLA_THRESHOLDS } from '@/utils/sla-insights';
+import { firstClosingByReferral } from '@/lib/contract-to-close';
 import {
   getPaymentAgentDesignation as sharedGetPaymentAgentDesignation,
   getPaymentAgentId,
@@ -4206,9 +4207,13 @@ export async function GET(request: NextRequest): Promise<NextResponse> {
     .filter((value): value is number => value != null && value >= 0);
   const daysToContractAvg = computeAverage(daysToContractValues);
 
+  const datedClosings = firstClosingByReferral(referralCohortPayments);
   const daysToCloseAvg = computeAverage(
-    slaFields
-      .map((sla) => sla.daysToClose ?? null)
+    adminEligibleReferrals
+      .map((referral) => {
+        const closing = datedClosings.get(referral._id.toString());
+        return closing ? closing.days : referral.sla?.daysToClose;
+      })
       .filter((value): value is number => value != null && value >= 0)
   );
 

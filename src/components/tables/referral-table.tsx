@@ -116,6 +116,9 @@ interface NoteActivityResponse {
   deliveryFailureReason?: DeliveryFailureReason;
 }
 
+const receivedDate = (row: ReferralRow) =>
+  new Date(row.referredAt ?? row.createdAt).toLocaleDateString('en-US', { timeZone: 'America/Denver' });
+
 type ReferralTableProps = {
   data: ReferralRow[] | undefined | null;
   mode: TableMode;
@@ -846,10 +849,14 @@ function buildColumns(
   };
 
   const createdColumn: ColumnDef<ReferralRow> = {
-    header: sortableHeader('Created', 'createdAt', currentSortBy, currentSortDirection, onSortChange),
-    accessorKey: 'createdAt',
+    header: mode === 'admin'
+      ? sortableHeader('Received', 'referredAt', currentSortBy, currentSortDirection, onSortChange)
+      : sortableHeader('Created', 'createdAt', currentSortBy, currentSortDirection, onSortChange),
+    accessorKey: mode === 'admin' ? 'referredAt' : 'createdAt',
     cell: ({ row }) => (
-      <span className="text-numeric">{new Date(row.original.createdAt).toLocaleDateString()}</span>
+      <span className="text-numeric">
+        {mode === 'admin' ? receivedDate(row.original) : new Date(row.original.createdAt).toLocaleDateString()}
+      </span>
     ),
   };
 
@@ -1373,8 +1380,8 @@ function ReferralMobileStack({
                     </div>
                   )}
                 </MobileField>
-                <MobileField label="Created" numeric>
-                  {new Date(row.createdAt).toLocaleDateString()}
+                <MobileField label="Received" numeric>
+                  {receivedDate(row)}
                 </MobileField>
                 <MobileField label="Last updated" numeric>
                   {row.updatedAt ? new Date(row.updatedAt).toLocaleDateString() : '—'}
@@ -1401,8 +1408,10 @@ export function ReferralTable({
   const [isPending, startTransition] = useTransition();
   const searchParamsString = useMemo(() => searchParams.toString(), [searchParams]);
 
-  const currentSortBy = searchParams.get('sortBy');
-  const currentSortDirection = (searchParams.get('sortDirection') as 'asc' | 'desc' | null) || null;
+  const sortKey = searchParams.get('sortBy');
+  const currentSortBy = mode === 'admin' && (!sortKey || sortKey === 'createdAt') ? 'referredAt' : sortKey;
+  const currentSortDirection = (searchParams.get('sortDirection') as 'asc' | 'desc' | null)
+    ?? (currentSortBy === 'referredAt' ? 'desc' : null);
 
   const listParams = useMemo(() => {
     const params = new URLSearchParams(searchParamsString);

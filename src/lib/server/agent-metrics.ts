@@ -6,6 +6,7 @@ import { DEFAULT_AGENT_COMMISSION_BPS } from '@/constants/referrals';
 import { Payment } from '@/models/payment';
 import { Referral } from '@/models/referral';
 import { computeCohortCloseRate } from '@/lib/server/dashboard-math';
+import { firstClosingByReferral } from '@/lib/contract-to-close';
 
 function resolvePaymentMetricDate(payment: PaymentWithReferral): Date {
   if (payment.closingDate) {
@@ -88,6 +89,7 @@ type PaymentWithReferral = {
   contractPriceCents?: number | null;
   paidDate?: Date | null;
   invoiceDate?: Date | null;
+  underContractDate?: Date | null;
   closingDate?: Date | null;
   updatedAt?: Date | null;
   createdAt?: Date | null;
@@ -238,6 +240,7 @@ export async function computeAgentMetrics(
           contractPriceCents: 1,
           paidDate: 1,
           invoiceDate: 1,
+          underContractDate: 1,
           closingDate: 1,
           updatedAt: 1,
           createdAt: 1,
@@ -442,8 +445,11 @@ export async function computeAgentMetrics(
         : null;
 
     // Calculate average days under contract → closed
+    const datedClosings = firstClosingByReferral(agentPayments);
     const underContractToClosedDays = agentReferrals
       .map((referral) => {
+        const closing = datedClosings.get(referral._id.toString());
+        if (closing) return closing.days;
         const underContract = referral.sla?.lastUnderContractAt;
         const closed = referral.sla?.lastClosedAt;
         const daysToClose = referral.sla?.daysToClose;

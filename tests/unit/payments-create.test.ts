@@ -250,6 +250,21 @@ describe('Payments POST outside-agent handling', () => {
     expect(queueFubBuyerStage).toHaveBeenCalledWith('ref123');
   });
 
+  it('stores the entered contract duration when adding a completed deal directly', async () => {
+    const doc = makeReferralDoc({ status: 'New Lead' });
+    mockedReferralFindById.mockResolvedValue(doc);
+    const dates = { underContractDate: '2026-02-09T07:00:00.000Z', closingDate: '2026-03-10T06:00:00.000Z' };
+    mockedPaymentCreate.mockResolvedValueOnce({
+      _id: 'pay-1', createdAt: new Date('2026-12-17T22:00:00Z'), status: 'paid', ...dates,
+    });
+    const response = await postHandler(makeRequest({
+      referralId: '507f1f77bcf86cd799439011', status: 'paid', side: 'buy', ...dates,
+      expectedAmountCents: 190000, receivedAmountCents: 190000, usedAssignedAgent: true, usedAfc: true,
+    }));
+    expect(response.status).toBe(201);
+    expect(doc).toMatchObject({ sla: { daysToClose: 29, contractToCloseMinutes: 29 * 1440 } });
+  });
+
   it('keeps normal fee behavior when assigned agent is used', async () => {
     const referralDoc = makeReferralDoc({
       status: 'Under Contract',

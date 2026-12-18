@@ -14,6 +14,7 @@ import {
   startOfDay,
 } from 'date-fns';
 import { formatInTimeZone, utcToZonedTime } from 'date-fns-tz';
+import { firstDatedClosing } from '@/lib/contract-to-close';
 import { hasPendingUpdateRequest } from '@/utils/update-request-pending';
 
 interface AuditEntryLike {
@@ -24,6 +25,7 @@ interface AuditEntryLike {
 
 interface DealLike {
   status?: string | null;
+  underContractDate?: string | Date | null;
   createdAt?: string | Date | null;
   updatedAt?: string | Date | null;
   closingDate?: string | Date | null;
@@ -183,7 +185,8 @@ export const resolvePrimaryAgentName = (referral: ReferralLike): string | undefi
 export const parseTimestamp = (value?: string | Date | null): Date | null => {
   if (!value) return null;
   try {
-    return new Date(value);
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
   } catch (error) {
     return null;
   }
@@ -587,7 +590,7 @@ export const computeSlaDurations = (referral: ReferralLike): SlaDuration[] => {
   const getFirstStatusTimestamp = buildStatusLookup(referral, auditEntries);
   const pairedAt = getFirstStatusTimestamp('Paired');
   const inCommunicationAt = getFirstStatusTimestamp('In Communication');
-  const underContractAt = getFirstStatusTimestamp('Under Contract');
+  const contractStatusAt = getFirstStatusTimestamp('Under Contract');
 
   const deals: DealLike[] = Array.isArray(referral.payments) ? referral.payments : [];
   const storedContractToClose = referral.sla?.contractToCloseMinutes ?? null;
@@ -616,29 +619,31 @@ export const computeSlaDurations = (referral: ReferralLike): SlaDuration[] => {
   const isCurrentlyContracting = effectiveStatus && activeReferralStatuses.has(effectiveStatus);
   const isPreContractStatus = effectiveStatus ? PRE_CONTRACT_STATUSES.has(effectiveStatus) : false;
 
-  const dealUnderContractAt = hasDealProgress || isCurrentlyContracting
-    ? findFirstDealTimestamp(deals, 'under_contract') ?? underContractAt ?? pairedAt ?? createdAt
-    : null;
+  const contractDates = deals
+    .filter((deal) => deal.status && activeDealStatuses.has(deal.status))
+    .map((deal) => parseTimestamp(deal.underContractDate))
+    .filter(isValidDate);
+  const underContractAt = contractDates.length ? min(contractDates) : contractStatusAt;
+  const closing = firstDatedClosing(deals);
   const dealClosedAt = findFirstDealClosedTimestamp(deals) ?? getFirstStatusTimestamp('Closed');
   const dealPaidAt = findFirstDealPaidTimestamp(deals);
 
-  const communicationStart = resolveEarliestStart(
-    resolveCommunicationStart(getFirstStatusTimestamp, fallbackStart, pairedAt),
-    fallbackStart
-  );
-  const newLeadToPaired = minutesBetween(createdAt, pairedAt, { businessHoursOnly: true });
-  const pairedToCommunication = minutesBetween(pairedAt, inCommunicationAt ?? communicationStart, {
+  const newLeadToPaired = minutesBetween(fallbackStart, pairedAt, { businessHoursOnly: true });
+  const pairedToCommunication = minutesBetween(pairedAt, inCommunicationAt, {
     businessHoursOnly: true,
   });
-  const communicationToContract = minutesBetween(communicationStart, underContractAt, {
-    businessHoursOnly: false,
-  });
-  const contractToClose = minutesBetween(dealUnderContractAt, dealClosedAt, { businessHoursOnly: false });
+  // Keep the historical intake anchor for this KPI, but only for referrals that actually communicated.
+  const reachedContract = hasDealProgress || isCurrentlyContracting || !!contractStatusAt;
+  const communicationToContract = inCommunicationAt && underContractAt && inCommunicationAt <= (contractStatusAt ?? underContractAt)
+    ? minutesBetween(fallbackStart, underContractAt, { businessHoursOnly: false })
+    : null;
+  // Older records may only have status history. Never treat a projected close as a completed one.
+  const legacyContractToClose = minutesBetween(contractStatusAt, dealClosedAt, { businessHoursOnly: false });
   const closeToPaid = minutesBetween(dealClosedAt, dealPaidAt, { businessHoursOnly: false });
 
-  const contractToCloseMinutes = isPreContractStatus
-    ? null
-    : contractToClose ?? storedContractToClose ?? null;
+  const contractToCloseMinutes = closing
+    ? closing.minutes
+    : isPreContractStatus ? null : legacyContractToClose ?? storedContractToClose;
   const closeToPaidMinutes = isPreContractStatus
     ? null
     : closeToPaid ?? storedClosedToPaid ?? null;
@@ -655,25 +660,28 @@ export const computeSlaDurations = (referral: ReferralLike): SlaDuration[] => {
       key: 'new-lead-to-paired',
       label: 'New Lead → Paired',
       minutes: newLeadToPaired,
-      formatted: formatDuration(newLeadToPaired),
+      formatted: !pairedAt && (inCommunicationAt || reachedContract) ? '—' : formatDuration(newLeadToPaired),
     },
     {
       key: 'paired-to-communication',
       label: 'Paired → Communicating',
       minutes: pairedToCommunication,
-      formatted: formatDuration(pairedToCommunication),
+      formatted: pairedToCommunication == null && (inCommunicationAt || reachedContract)
+        ? '—' : formatDuration(pairedToCommunication),
     },
     {
       key: 'communication-to-contract',
       label: 'Communicating → Under Contract',
       minutes: communicationToContract,
-      formatted: formatDuration(communicationToContract),
+      formatted: communicationToContract == null && reachedContract ? '—' : formatDuration(communicationToContract),
     },
     {
       key: 'contract-to-close',
       label: 'Deal: Under Contract → Closed',
       minutes: contractToCloseMinutes,
-      formatted: formatDuration(contractToCloseMinutes, contractToClosePrevious),
+      formatted: closing && contractToCloseMinutes != null
+        ? `${closing.days} ${closing.days === 1 ? 'day' : 'days'}`
+        : formatDuration(contractToCloseMinutes, contractToClosePrevious),
     },
     {
       key: 'close-to-paid',

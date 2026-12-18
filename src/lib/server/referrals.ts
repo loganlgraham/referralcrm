@@ -8,7 +8,7 @@ import { Payment } from '@/models/payment';
 import { AdminTask, getEffectiveDueDate, type AdminTaskLean } from '@/models/admin-task';
 import { differenceInDays } from 'date-fns';
 import { formatInTimeZone, zonedTimeToUtc } from 'date-fns-tz';
-import { Types } from 'mongoose';
+import { Types, type PipelineStage } from 'mongoose';
 
 const SLA_TIME_ZONE = 'America/Denver';
 import { getCurrentSession } from '@/lib/auth';
@@ -19,6 +19,7 @@ import { Zip } from '@/models/zip';
 import { buildDealStatusMap } from '@/lib/server/referral-deal-status';
 import { mapDealStatusToReferralStatus } from '@/lib/server/referral-deal-status-mapper';
 import { computeCohortCloseRate } from '@/lib/server/dashboard-math';
+import { getReferralTimeframeAnchor } from '@/lib/server/dashboard/timeframe';
 import { type DealStatus } from '@/constants/deals';
 import { resolveAgentSideForReferral, pickPrimarySideForReferral } from '@/lib/server/referral-sides';
 import { referralSurveyCoverage } from '@/lib/server/referral-survey-coverage';
@@ -528,6 +529,27 @@ async function resolveReferralListFilters(query: Record<string, unknown>, params
   return { referralQueryFilter, closedDealPaymentMatch, activeQuery, surveyCoverage: survey?.coverage };
 }
 
+function sortByReceivedDate({ session, sortBy }: GetReferralsParams) {
+  const role = session?.user?.role;
+  return (role === 'admin' || role === 'manager') && (!sortBy || sortBy === 'referredAt' || sortBy === 'createdAt');
+}
+
+// Sort only IDs and dates before paging. The detail view uses the same order for Prev/Next.
+function receivedReferralIds(
+  filter: Record<string, unknown>,
+  sortDirection: GetReferralsParams['sortDirection'],
+  pagination?: { skip: number; limit: number }
+) {
+  const direction = sortDirection === 'asc' ? 1 : -1;
+  const pipeline: PipelineStage[] = [
+    { $match: filter },
+    { $project: { received: { $min: ['$createdAt', { $ifNull: ['$referralDate', '$createdAt'] }] } } },
+    { $sort: { received: direction, _id: direction } },
+  ];
+  if (pagination) pipeline.push({ $skip: pagination.skip }, { $limit: pagination.limit });
+  return Referral.aggregate<{ _id: Types.ObjectId }>([...pipeline, { $project: { _id: 1 } }]);
+}
+
 export async function getReferrals(params: GetReferralsParams) {
   const { session, page = 1, pageSize, fetchAll = false, sortBy, sortDirection } = params;
   await connectMongo();
@@ -551,26 +573,34 @@ export async function getReferrals(params: GetReferralsParams) {
   const { referralQueryFilter, closedDealPaymentMatch, activeQuery, surveyCoverage } =
     await resolveReferralListFilters(query, params);
 
-  const sortObject = getSortObject(sortBy, sortDirection);
   let viewerAgentId: string | null = null;
   if (session?.user?.role === 'agent') {
     const viewerAgent = await Agent.findOne({ userId: session.user.id }).select('_id').lean<{ _id: Types.ObjectId } | null>();
     viewerAgentId = viewerAgent?._id ? viewerAgent._id.toString() : null;
   }
 
-  const referralQuery = Referral.find(referralQueryFilter)
+  const loadRows = async () => {
+    const pagination = shouldPaginate ? { skip: (page - 1) * effectivePageSize, limit: effectivePageSize } : undefined;
+    const ordered = sortByReceivedDate(params)
+      ? await receivedReferralIds(referralQueryFilter, sortDirection, pagination)
+      : null;
+    const referralQuery = Referral.find(ordered ? { _id: { $in: ordered.map(row => row._id) } } : referralQueryFilter)
       .populate<{ assignedAgent: PopulatedAgent }>('assignedAgent', 'name email phone ahaDesignation')
       .populate<{ buySideAgent: PopulatedAgent }>('buySideAgent', 'name email phone ahaDesignation')
       .populate<{ sellSideAgent: PopulatedAgent }>('sellSideAgent', 'name email phone ahaDesignation')
-      .populate<{ lender: PopulatedLender }>('lender', 'name email phone')
-      .sort(sortObject);
-
-  if (shouldPaginate) {
-    referralQuery.skip((page - 1) * effectivePageSize).limit(effectivePageSize);
-  }
+      .populate<{ lender: PopulatedLender }>('lender', 'name email phone');
+    if (!ordered) {
+      referralQuery.sort(getSortObject(sortBy, sortDirection));
+      if (pagination) referralQuery.skip(pagination.skip).limit(pagination.limit);
+      return referralQuery.lean<PopulatedReferral[]>();
+    }
+    const rows = await referralQuery.lean<PopulatedReferral[]>();
+    const byId = new Map(rows.map(row => [String(row._id), row]));
+    return ordered.flatMap(row => byId.get(String(row._id)) ?? []);
+  };
 
   const [items, total, closedDealAggregation, activeReferrals] = await Promise.all([
-    referralQuery.lean<PopulatedReferral[]>(),
+    loadRows(),
     Referral.countDocuments(referralQueryFilter),
     Payment.aggregate([
       {
@@ -809,14 +839,7 @@ export async function getReferrals(params: GetReferralsParams) {
         lastUpdateRequestResponseNotifiedAt: item.lastUpdateRequestResponseNotifiedAt ?? null
       });
 
-      const referredAt = (() => {
-        const created = item.createdAt;
-        const referralDate = item.referralDate ? new Date(item.referralDate) : null;
-        if (!referralDate || Number.isNaN(referralDate.getTime())) {
-          return created.toISOString();
-        }
-        return (referralDate.getTime() < created.getTime() ? referralDate : created).toISOString();
-      })();
+      const referredAt = (getReferralTimeframeAnchor(item) ?? item.createdAt).toISOString();
 
       return {
         _id: item._id.toString(),
@@ -1233,10 +1256,9 @@ export async function getAdjacentReferralIds(
 
   const sortObject = getSortObject(sortBy, sortDirection);
   const { referralQueryFilter } = await resolveReferralListFilters(query, params);
-  const ids = await Referral.find(referralQueryFilter)
-    .sort(sortObject)
-    .select('_id')
-    .lean<{ _id: Types.ObjectId }[]>();
+  const ids = sortByReceivedDate(params)
+    ? await receivedReferralIds(referralQueryFilter, sortDirection)
+    : await Referral.find(referralQueryFilter).sort(sortObject).select('_id').lean<{ _id: Types.ObjectId }[]>();
 
   const currentIndex = ids.findIndex((doc) => String(doc._id) === currentId);
   if (currentIndex === -1) {

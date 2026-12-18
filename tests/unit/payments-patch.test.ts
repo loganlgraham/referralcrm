@@ -197,6 +197,22 @@ describe('Payments PATCH outside-agent normalization', () => {
     });
   });
 
+  it('refreshes contract duration when correcting a historical date on an already paid deal', async () => {
+    const underContractDate = '2026-02-11T07:00:00.000Z';
+    const payment = {
+      _id: 'pay-1', referralId: 'ref-1', status: 'paid', side: 'buy', usedAssignedAgent: true,
+      closingDate: new Date('2026-04-07T06:00:00Z'), createdAt: new Date('2026-12-17T23:00:00Z'),
+    };
+    referralDoc.status = 'Closed';
+    referralDoc.sla = { lastUnderContractAt: payment.createdAt, contractToCloseMinutes: 0, daysToClose: 0 };
+    mockedPaymentFindById.mockResolvedValueOnce(payment);
+    mockedPaymentFindByIdAndUpdate.mockResolvedValueOnce({ ...payment, underContractDate: new Date(underContractDate) });
+    const response = await patchHandler(makeRequest({ id: 'pay-1', underContractDate }));
+    expect(response.status).toBe(200);
+    expect(referralDoc.sla).toMatchObject({ daysToClose: 55, contractToCloseMinutes: 55 * 1440 });
+    expect(referralDoc.status).toBe('Closed');
+  });
+
   it('reconciles closing tasks for a date-only edit without changing referral status', async () => {
     const closingDate = '2026-04-15T06:00:00.000Z';
     const response = await patchHandler(makeRequest({ id: 'pay-1', closingDate }));

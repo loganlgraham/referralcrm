@@ -100,46 +100,52 @@ describe('computeSlaDurations', () => {
     expect(contractToClose?.formatted).toContain('prev 30h');
   });
 
-  it('uses historical referralDate when it is earlier than createdAt', () => {
-    const referral: ReferralLike = {
-      _id: 'ref-earlier-referral-date',
-      createdAt: '2024-01-03T00:00:00Z',
-      referralDate: '2024-01-01T00:00:00Z',
-      audit: [{ field: 'status', newValue: 'Under Contract', timestamp: '2024-01-05T00:00:00Z' }],
-    };
-
-    const durations = computeSlaDurations(referral);
-    const communicationToContract = durations.find((duration) => duration.key === 'communication-to-contract');
-
-    expect(communicationToContract?.minutes).toBe(5760);
+  it.each([
+    ['2024-01-08T16:00:00Z', 180],
+    ['2024-01-08T20:00:00Z', 60],
+    ['invalid', 60],
+    [null, 60],
+  ] as const)('starts pairing at the earlier valid receipt time for %s', (referralDate, minutes) => {
+    const durations = computeSlaDurations({
+      _id: 'paired', createdAt: '2024-01-08T18:00:00Z', referralDate,
+      audit: [
+        { field: 'status', newValue: 'Paired', timestamp: '2024-01-08T19:00:00Z' },
+        { field: 'status', newValue: 'Under Contract', timestamp: '2024-01-09T19:00:00Z' },
+      ],
+    });
+    expect(durations.find(d => d.key === 'new-lead-to-paired')?.minutes).toBe(minutes);
+    expect(durations.find(d => d.key === 'communication-to-contract')?.minutes).toBeNull();
   });
 
-  it('uses createdAt when it is earlier than historical referralDate', () => {
-    const referral: ReferralLike = {
-      _id: 'ref-earlier-created-at',
-      createdAt: '2024-01-01T00:00:00Z',
-      referralDate: '2024-01-03T00:00:00Z',
-      audit: [{ field: 'status', newValue: 'Under Contract', timestamp: '2024-01-04T00:00:00Z' }],
-    };
-
-    const durations = computeSlaDurations(referral);
-    const communicationToContract = durations.find((duration) => duration.key === 'communication-to-contract');
-
-    expect(communicationToContract?.minutes).toBe(4320);
+  it.each(['closed', 'payment_sent', 'paid'])('uses entered dates and skips missing stages for a historical %s deal', status => {
+    const entered = '2026-12-17T23:00:00Z';
+    const durations = computeSlaDurations({
+      _id: 'historical', createdAt: entered, referralDate: '2025-07-29T18:12:00Z', status: 'Closed',
+      audit: [
+        { field: 'status', newValue: 'Under Contract', timestamp: entered },
+        { field: 'status', newValue: 'Closed', timestamp: entered },
+      ],
+      sla: { contractToCloseMinutes: 0 },
+      payments: [
+        { status: 'terminated', underContractDate: '2025-11-01', closingDate: '2025-12-01' },
+        { status: 'under_contract', underContractDate: '2025-11-14', closingDate: '2026-02-01' },
+        { status, createdAt: entered, underContractDate: '2025-12-05T07:00:00Z', closingDate: '2026-03-27T06:00:00Z' },
+      ],
+    });
+    for (const key of ['new-lead-to-paired', 'paired-to-communication', 'communication-to-contract']) {
+      expect(durations.find(d => d.key === key)).toMatchObject({ minutes: null, formatted: '—' });
+    }
+    expect(durations.find(d => d.key === 'contract-to-close')).toMatchObject({
+      minutes: 112 * 1440, formatted: '112 days',
+    });
   });
 
-  it('falls back to createdAt when historical referralDate is invalid', () => {
-    const referral: ReferralLike = {
-      _id: 'ref-invalid-referral-date',
-      createdAt: '2024-01-02T00:00:00Z',
-      referralDate: 'not-a-valid-date',
-      audit: [{ field: 'status', newValue: 'Under Contract', timestamp: '2024-01-04T00:00:00Z' }],
-    };
-
-    const durations = computeSlaDurations(referral);
-    const communicationToContract = durations.find((duration) => duration.key === 'communication-to-contract');
-
-    expect(communicationToContract?.minutes).toBe(2880);
+  it('leaves a scheduled closing pending even when the projected date is in the past', () => {
+    const durations = computeSlaDurations({
+      _id: 'scheduled', status: 'Under Contract', createdAt: '2025-01-01',
+      payments: [{ status: 'under_contract', underContractDate: '2025-01-05', closingDate: '2025-02-04' }],
+    });
+    expect(durations.find(d => d.key === 'contract-to-close')).toMatchObject({ minutes: null, formatted: 'Pending' });
   });
 
   it('uses farthest-back fallback date even when communication status exists', () => {

@@ -73,6 +73,34 @@ afterAll(async () => {
   await database?.stop();
 });
 
+it('sorts by receipt before paging and keeps filtered navigation and explicit sorts consistent', async () => {
+  const imported = referrals[23];
+  const older = new Date(now.getTime() - 86_400_000);
+  const future = new Date(now.getTime() + 86_400_000);
+  const context = { session, surveyStatus: 'eligible', pageSize: 20 };
+  await Referral.collection.updateOne({ _id: imported._id }, { $set: { referralDate: older } });
+  await Referral.collection.updateOne({ _id: referrals[0]._id }, { $set: { referralDate: future } });
+  try {
+    const list = await getReferrals({ ...context, page: 2 });
+    expect(list.items.slice(-2).map(item => item._id)).toEqual([String(referrals[0]._id), String(imported._id)]);
+    expect(list.items.at(-1)).toMatchObject({
+      createdAt: imported.createdAt.toISOString(), referredAt: older.toISOString(),
+    });
+    expect(list.items.at(-2)?.referredAt).toBe(now.toISOString());
+    expect(await getAdjacentReferralIds(String(imported._id), context)).toEqual({
+      prevId: String(referrals[0]._id), nextId: null,
+    });
+    const ascending = await getReferrals({ ...context, sortBy: 'referredAt', sortDirection: 'asc' });
+    expect(ascending.items[0]._id).toBe(String(imported._id));
+    const byName = await getReferrals({ ...context, sortBy: 'borrowerName', sortDirection: 'asc' });
+    expect(byName.items[0]._id).toBe(String(referrals[0]._id));
+  } finally {
+    await Referral.collection.updateMany(
+      { _id: { $in: [imported._id, referrals[0]._id] } }, { $unset: { referralDate: '' } }
+    );
+  }
+});
+
 it('measures invitations per eligible transaction across pages, listing each referral once', async () => {
   const result = await getReferrals({ session, surveyStatus: 'eligible', page: 2, pageSize: 20 });
   expect(result.total).toBe(25);

@@ -37,6 +37,18 @@ jest.mock('@/components/referrals/terminate-confirmation-toast', () => ({
   confirmReferralTermination: jest.fn(),
 }));
 
+it('shows the received date on the admin list and reverses the default newest-first order', () => {
+  render(<ReferralTable mode="admin" data={[{
+    _id: 'historical', createdAt: '2026-12-17T23:00:00Z', referredAt: '2026-02-03T01:30:00Z',
+    borrowerName: 'Test Borrower', borrowerEmail: '', borrowerPhone: '', clientType: 'Buyer',
+    lookingInZip: '80014', loanFileNumber: 'L-1', status: 'Closed',
+  }]} />);
+  expect(screen.getByText('2/2/2026')).toBeInTheDocument();
+  fireEvent.click(screen.getByRole('button', { name: /Received/ }));
+  expect(mockReplace).toHaveBeenCalledWith('/referrals?sortBy=referredAt&sortDirection=asc');
+  mockReplace.mockClear();
+});
+
 describe('ReferralTable agent status actions', () => {
   beforeEach(() => {
     mockFetch.mockResolvedValue({
