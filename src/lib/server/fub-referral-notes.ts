@@ -1,4 +1,5 @@
 import type { MockFubNoteInput } from '@/lib/fub/fub-send-policy';
+import { openAIChatOptions } from '@/lib/openai-chat';
 import { isNoteVisibleTo, type ReferralNoteLike } from '@/lib/referral-activity';
 
 export const EMPTY_NOTES = 'No shared notes were available when this referral was sent.';
@@ -55,9 +56,7 @@ export async function summarizeFubReferralNotes(
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${apiKey}` },
       signal: AbortSignal.timeout(12_000),
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0,
-        max_tokens: 2000,
+        ...openAIChatOptions({ maxCompletionTokens: 2000 }),
         messages: [
           {
             role: 'system',

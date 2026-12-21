@@ -1,5 +1,7 @@
 import OpenAI from 'openai';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 const FALLBACK_TALKING_POINTS = [
   "Rates have been moving, but the good news is that lenders are actively working with buyers to find programs that fit their budget. Let's talk about what payment range makes sense for you.",
   "Inventory is slowly improving in many parts of the country, which means there may be more options for buyers than there were earlier in the year — this could be a good window.",
@@ -14,8 +16,7 @@ export async function generateTalkingPoints(summary: string): Promise<string[]> 
 
   try {
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.5,
+      ...openAIChatOptions({ temperature: 0.5 }),
       messages: [
         {
           role: 'system',

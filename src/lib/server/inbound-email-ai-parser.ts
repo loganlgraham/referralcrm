@@ -1,7 +1,8 @@
 import { z } from 'zod';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 const OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions';
-const FALLBACK_MODEL = 'gpt-4o-mini';
 
 const aiExtractionSchema = z.object({
   firstName: z.string().optional(),
@@ -183,8 +184,7 @@ export async function extractInboundEmailFieldsWithAI(input: {
         Authorization: `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: FALLBACK_MODEL,
-        temperature: 0,
+        ...openAIChatOptions(),
         response_format: {
           type: 'json_schema',
           json_schema: {

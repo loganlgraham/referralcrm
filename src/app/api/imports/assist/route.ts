@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import { z } from 'zod';
 import { IMPORT_ENTITY_CONFIG, isImportEntity } from '@/constants/imports';
+import { openAIChatOptions } from '@/lib/openai-chat';
 
 const scalarValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
 
@@ -106,8 +107,7 @@ export async function POST(request: Request) {
         Authorization: `Bearer ${process.env.OPENAI_API_KEY}`
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0.2,
+        ...openAIChatOptions({ temperature: 0.2 }),
         response_format: {
           type: 'json_schema',
           json_schema: {

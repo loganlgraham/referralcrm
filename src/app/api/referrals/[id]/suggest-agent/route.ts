@@ -7,6 +7,7 @@ import { connectMongo } from '@/lib/mongoose';
 import { getCurrentSession } from '@/lib/auth';
 import { Referral } from '@/models/referral';
 import { Agent } from '@/models/agent';
+import { openAIChatOptions } from '@/lib/openai-chat';
 import { canManageReferral } from '@/lib/rbac';
 import { expandZipCodesBy25Miles } from '@/utils/location';
 
@@ -242,8 +243,7 @@ export async function GET(request: Request, { params }: Params) {
       Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
     },
     body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      temperature: 0,
+      ...openAIChatOptions(),
       response_format: {
         type: 'json_schema',
         json_schema: {

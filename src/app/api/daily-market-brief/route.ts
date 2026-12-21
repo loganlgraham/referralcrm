@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server';
 import OpenAI from 'openai';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
 import { fetchRssNews } from '@/lib/rss';
 
 export const runtime = 'nodejs';
@@ -27,8 +28,7 @@ export async function GET() {
 
     const client = new OpenAI({ apiKey });
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.4,
+      ...openAIChatOptions({ temperature: 0.4 }),
       messages: [
         {
           role: 'system',

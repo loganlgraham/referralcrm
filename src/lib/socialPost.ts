@@ -1,5 +1,7 @@
 import OpenAI from 'openai';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 const FALLBACK_POST =
   "The housing market continues to evolve, and staying informed is one of the best things buyers and sellers can do right now. Inventory, rates, and demand are all shifting in ways that create real opportunities for those who are prepared. If you're thinking about making a move, let's connect — navigating today's market is exactly what I'm here to help you do. #RealEstate #HousingMarket #HomeBuying";
 
@@ -11,8 +13,7 @@ export async function generateSocialPost(brief: string): Promise<string> {
 
   try {
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.6,
+      ...openAIChatOptions({ temperature: 0.6 }),
       messages: [
         {
           role: 'system',

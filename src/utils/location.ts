@@ -1,5 +1,7 @@
 import zipState from 'zip-state';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 const stateCache = new Map<string, string>();
 const locationZipCache = new Map<string, string[]>();
 const zipExpansionCache = new Map<string, string[]>();
@@ -122,9 +124,7 @@ export async function inferStateFromPostalCode(postalCode: string): Promise<stri
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0,
-        max_tokens: 12,
+        ...openAIChatOptions({ maxCompletionTokens: 12 }),
         messages: [
           {
             role: 'system',
@@ -180,9 +180,7 @@ export async function inferZipCodesFromLocation(location: string): Promise<strin
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0,
-        max_tokens: 64,
+        ...openAIChatOptions({ maxCompletionTokens: 64 }),
         messages: [
           {
             role: 'system',
@@ -248,9 +246,7 @@ export async function inferStateFromLocationText(text: string): Promise<string |
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0,
-        max_tokens: 12,
+        ...openAIChatOptions({ maxCompletionTokens: 12 }),
         messages: [
           {
             role: 'system',
@@ -324,9 +320,7 @@ export async function expandZipCodesBy25Miles(zipCodes: string[]): Promise<strin
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0,
-        max_tokens: 512,
+        ...openAIChatOptions({ maxCompletionTokens: 512 }),
         messages: [
           {
             role: 'system',

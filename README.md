@@ -275,6 +275,7 @@ TZ=America/Denver
 
 ```env
 OPENAI_API_KEY=
+OPENAI_MODEL=
 GCP_STORAGE_CLIENT_EMAIL=
 GCP_STORAGE_PRIVATE_KEY=
 INBOUND_EMAIL_BUCKET=
@@ -283,6 +284,12 @@ MONGODB_ALLOW_INVALID_CERTS=false
 UPLOAD_MAX_SIZE_MB=25
 WEBHOOK_SECRET=
 ```
+
+All AI features default to `gpt-6-luna` when `OPENAI_MODEL` is unset or blank.
+To switch models, set `OPENAI_MODEL` on the server and redeploy. Choose a Chat Completions
+model that supports image input, JSON mode, structured outputs, custom temperatures
+with `reasoning_effort: "none"`, and at least 16,384 output tokens. Test a sample
+referral email and agent screenshot before rolling out a new model.
 
 ## Scripts and Commands
 

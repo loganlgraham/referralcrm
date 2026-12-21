@@ -1,5 +1,6 @@
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 const OPENAI_API_URL = 'https://api.openai.com/v1/chat/completions';
-const NOTE_CLEANUP_MODEL = 'gpt-4o-mini';
 
 const noteCleanupSystemPrompt = `You are a professional writing assistant for a real estate referral platform.
 Your job is to clean up and improve notes that will be included in an email to a real estate agent about a new client referral.
@@ -39,9 +40,7 @@ export async function cleanReferralNotes(
         Authorization: `Bearer ${apiKey}`
       },
       body: JSON.stringify({
-        model: NOTE_CLEANUP_MODEL,
-        temperature: 0.3,
-        max_tokens: 500,
+        ...openAIChatOptions({ temperature: 0.3, maxCompletionTokens: 500 }),
         messages: [
           { role: 'system', content: noteCleanupSystemPrompt },
           { role: 'user', content: trimmedNotes }

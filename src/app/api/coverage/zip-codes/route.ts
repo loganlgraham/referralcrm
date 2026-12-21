@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
+import { openAIChatOptions } from '@/lib/openai-chat';
 import { expandZipCodesBy25Miles } from '@/utils/location';
 
 const requestSchema = z.object({
@@ -72,8 +73,7 @@ export async function POST(request: NextRequest) {
         Authorization: `Bearer ${process.env.OPENAI_API_KEY}`,
       },
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        temperature: 0.2,
+        ...openAIChatOptions({ temperature: 0.2 }),
         response_format: {
           type: 'json_schema',
           json_schema: {

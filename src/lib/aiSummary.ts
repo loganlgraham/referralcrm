@@ -1,5 +1,7 @@
 import OpenAI from 'openai';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 const FALLBACK_SUMMARY =
   'The U.S. housing market continues to navigate an environment of higher mortgage rates, with buyers and sellers adjusting to current affordability conditions. Housing inventory levels are gradually shifting, creating opportunities in select price tiers as demand remains relatively stable. Agents should focus on buyer education around payment expectations and overall market direction rather than specific rate levels.';
 
@@ -11,8 +13,7 @@ export async function generateMarketSummary(headlines: string[]): Promise<string
 
   try {
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.4,
+      ...openAIChatOptions({ temperature: 0.4 }),
       messages: [
         {
           role: 'system',

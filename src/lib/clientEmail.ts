@@ -1,5 +1,7 @@
 import OpenAI from 'openai';
 
+import { openAIChatOptions } from '@/lib/openai-chat';
+
 export type ClientEmail = {
   subject: string;
   body: string;
@@ -23,8 +25,7 @@ export async function generateClientEmail(
 
   try {
     const completion = await client.chat.completions.create({
-      model: 'gpt-4o-mini',
-      temperature: 0.5,
+      ...openAIChatOptions({ temperature: 0.5 }),
       messages: [
         {
           role: 'system',

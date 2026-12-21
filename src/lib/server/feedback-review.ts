@@ -5,6 +5,7 @@ import {
   type FeedbackResponse,
   type SurveyOutcome,
 } from '@/lib/feedback-insights';
+import { openAIChatOptions } from '@/lib/openai-chat';
 import type { FeedbackReport } from '@/lib/server/feedback-report';
 
 export function feedbackAiEnabled() {
@@ -108,9 +109,7 @@ export async function feedbackReview(
     signal: AbortSignal.timeout(25000),
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + process.env.OPENAI_API_KEY },
     body: JSON.stringify({
-      model: 'gpt-4o-mini',
-      temperature: 0.1,
-      max_tokens: 1500,
+      ...openAIChatOptions({ temperature: 0.1, maxCompletionTokens: 1500 }),
       response_format: { type: 'json_object' },
       messages: [
         {

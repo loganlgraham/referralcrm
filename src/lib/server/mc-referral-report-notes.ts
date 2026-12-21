@@ -3,6 +3,7 @@ import { z } from 'zod';
 
 import { REPORT_TIME_ZONE } from '@/lib/dashboard-report-config';
 import type { McReportEmailInput, McReportReferral } from '@/lib/mc-referral-report';
+import { openAIChatOptions } from '@/lib/openai-chat';
 import { isNoteVisibleTo } from '@/lib/referral-activity';
 
 const SUMMARY_TIMEOUT_MS = 10_000;
@@ -143,10 +144,7 @@ async function summarize(
       signal,
       cache: 'no-store',
       body: JSON.stringify({
-        model: 'gpt-4o-mini',
-        store: false,
-        temperature: 0,
-        max_tokens: 350,
+        ...openAIChatOptions({ maxCompletionTokens: 350 }),
         response_format: { type: 'json_object' },
         messages: [
           { role: 'system', content: prompt },
