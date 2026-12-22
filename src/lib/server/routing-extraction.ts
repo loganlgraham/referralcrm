@@ -78,6 +78,23 @@ const caution = /\b(?:limited|less comfortable|avoid\w*|declin\w*|except|prefer 
 const relevant = /\b(?:work\w*|comfort\w*|serv\w*|cover\w*|focus\w*|prefer\w*|help\w*|experience\w*|special\w*|speak\w*|fluent|areas?|markets?|land|condos?|homes?|residential|rural|custom|construction|septic|wells?|relocation|investors?|FHA|VA|USDA)\b/i;
 const privateDetail = /\[(?:number|contact|address)\]|\b(?:loan officers?|lenders?|AFC|commissions?|referral fees?|race|ethnicity|religion|gender|sexual orientation|marital status|national origin)\b/i;
 
+// A model can carry a side from a previous sentence into an unrelated rule.
+// Keep its interpretation for mixed roles (e.g. showing listings to buyers).
+function checkedSide(claim: z.infer<typeof claims>['facts'][number], sentences: string[]) {
+  const buy = buyers.test(claim.detail);
+  const sell = sellers.test(claim.detail);
+  if (buy !== sell) return buy ? 'buy' : 'sell';
+  if (buy || claim.kind !== 'travel') return claim.side;
+
+  // A short quote may omit a qualifier such as "For sellers, ...".
+  const quote = claim.detail.trim().replace(/\s+/g, ' ');
+  const matches = sentences.filter(sentence => sentence.includes(quote));
+  if (matches.length !== 1) return claim.side;
+  const [sentence] = matches;
+  if (buyers.test(sentence) || sellers.test(sentence) || /\b(?:them|their|those|these|such)\b/i.test(sentence)) return claim.side;
+  return 'both';
+}
+
 // Keep nearby price exceptions with the travel rule. Split restrictions only when
 // the second clause explicitly switches to a different side of the transaction.
 function localClaims(text: string): z.infer<typeof claims> {
@@ -111,7 +128,8 @@ const textPrompt = [
   'Include positive lists of cities or ZIP codes as strengths. Keep exact ZIPs and named areas. An office, home or travel origin is not a service area.',
   'Each detail must be a verbatim span. Keep the level of experience and all travel conditions, exceptions and thresholds together.',
   'Split cautions by scope. For example, limited comfort with land and working with rural sellers is a general land caution and a seller-only rural caution.',
-  'Use both if a restriction is not specific to a side. Do not infer exclusions, readiness, distances or service boundaries.',
+  'Check each fact independently. Restrictions on taking listings apply to sellers. Use both for general travel limits and other facts without a stated side.',
+  'Do not infer exclusions, readiness, distances or service boundaries.',
   'Skip personal information, demographic traits, marketing slogans, compensation and lender preferences.',
 ].join(' ');
 const imagePrompt = [
@@ -177,6 +195,8 @@ export async function extractRoutingDraft(input: Input, name: string): Promise<R
   if (apiKey && !tabbed) {
     try {
       proposed = claims.parse(await modelDraft({ source: input.source, text }, apiKey));
+      const sentences = text.split(/(?<=[.!?])\s+/).map(sentence => sentence.replace(/\s+/g, ' '));
+      for (const fact of proposed.facts) fact.side = checkedSide(fact, sentences);
     } catch {
       // Do not log provider errors, which may contain the submitted data.
     }

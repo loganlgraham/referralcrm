@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useState } from 'react';
 import Papa from 'papaparse';
 import JSZip from 'jszip';
 import { toast } from 'sonner';
@@ -71,7 +71,7 @@ function StepRail({ activeIndex }: { activeIndex: number }) {
 function FlaggedRows({ issues, keyPrefix = 'map' }: { issues: RowIssue[]; keyPrefix?: string }) {
   return (
     <div className="space-y-1">
-      <p className="text-eyebrow flex items-center gap-1.5 text-foreground-subtle">
+      <p className="flex items-center gap-1.5 text-eyebrow text-foreground-subtle">
         <span aria-hidden className="h-1.5 w-1.5 rounded-full bg-signal" />
         Flagged rows
       </p>
@@ -93,6 +93,7 @@ export function ImportWizard() {
   const [mapping, setMapping] = useState<Record<string, string>>({});
   const [rows, setRows] = useState<Record<string, string>[]>([]);
   const [file, setFile] = useState<File | null>(null);
+  const [submitting, setSubmitting] = useState(false);
   const [assistantInsights, setAssistantInsights] = useState<ImportAssistantInsights | null>(null);
   const [assistantLoading, setAssistantLoading] = useState(false);
   const [assistantError, setAssistantError] = useState<string | null>(null);
@@ -100,32 +101,28 @@ export function ImportWizard() {
   const standardizedRows = assistantInsights?.standardizedRows ?? [];
   const hasStandardizedRows = standardizedRows.length === rows.length && standardizedRows.length > 0;
   const mappingSuggestionEntries = Object.entries(assistantInsights?.mappingSuggestions ?? {});
+  const appliedCount = mappingSuggestionEntries.filter(([column, field]) => mapping[column] === field).length;
   const rowIssues = assistantInsights?.rowIssues ?? [];
   const assistantNotes = assistantInsights?.notes ?? [];
 
-  const parseFile = async (fileToParse: File): Promise<Papa.ParseResult<Record<string, string>>> => {
-    if (fileToParse.name.endsWith('.zip')) {
-      const zip = await JSZip.loadAsync(fileToParse);
-      const firstEntry = zip.file(/.*/)[0];
-      if (!firstEntry) throw new Error('Zip file is empty');
-      const content = await firstEntry.async('string');
-      return Papa.parse<Record<string, string>>(content, { header: true });
-    }
-    return new Promise<Papa.ParseResult<Record<string, string>>>((resolve, reject) => {
-      Papa.parse<Record<string, string>>(fileToParse, {
-        header: true,
-        complete: resolve,
-        error: reject
-      });
-    });
-  };
-
   const handleFileChange = async (event: React.ChangeEvent<HTMLInputElement>) => {
-    const selected = event.target.files?.[0];
+    let selected = event.target.files?.[0];
     if (!selected) return;
     try {
-      const result = await parseFile(selected);
-      setFile(selected);
+      // Preview and confirmation must read the same CSV, including inside an archive.
+      if (/\.zip$/i.test(selected.name)) {
+        const archive = await JSZip.loadAsync(selected);
+        const entry = archive.file(/\.csv$/i).find(item => !item.name.startsWith('__MACOSX/'));
+        if (!entry) throw new Error('No CSV found in archive');
+        selected = new File([await entry.async('string')], 'import.csv', { type: 'text/csv' });
+      }
+      const csv = selected;
+      const result = await new Promise<Papa.ParseResult<Record<string, string>>>((resolve, reject) => {
+        Papa.parse<Record<string, string>>(csv, {
+          header: true, skipEmptyLines: 'greedy', preview: 20, complete: resolve, error: reject
+        });
+      });
+      setFile(csv);
       setHeaders(result.meta.fields || []);
       setRows(result.data.slice(0, 20) as Record<string, string>[]);
       setMapping({});
@@ -210,31 +207,31 @@ export function ImportWizard() {
     toast.success('Mapping suggestions applied');
   };
 
-  const previewRows = useMemo(() => {
-    if (useStandardizedPreview && hasStandardizedRows) {
-      return standardizedRows;
-    }
-    return rows;
-  }, [hasStandardizedRows, rows, standardizedRows, useStandardizedPreview]);
+  const previewRows = useStandardizedPreview && hasStandardizedRows ? standardizedRows : rows;
 
   const handleConfirm = async () => {
-    if (!file) return;
+    if (!file || submitting) return;
+    setSubmitting(true);
     try {
       const formData = new FormData();
       formData.append('file', file);
       formData.append('entity', entity);
       formData.append('mapping', JSON.stringify(mapping));
-      if (assistantInsights) {
-        formData.append('assistantInsights', JSON.stringify(assistantInsights));
-      }
       const res = await fetch('/api/imports', {
         method: 'POST',
         body: formData
       });
-      if (!res.ok) {
-        throw new Error('Import failed');
+      const result = await res.json();
+      if (!res.ok || typeof result.imported !== 'number') {
+        toast.error(result.error || 'Could not confirm the import. Check the records before retrying.');
+        return;
       }
-      toast.success('Import started');
+      if (result.skipped) {
+        toast.warning(`Imported ${result.imported} rows. ${result.skipped} skipped. Check the records before retrying.`);
+        if (!result.imported) return;
+      } else {
+        toast.success(`Imported ${result.imported} ${result.imported === 1 ? 'row' : 'rows'}.`);
+      }
       setStep('Upload');
       setFile(null);
       setHeaders([]);
@@ -245,7 +242,9 @@ export function ImportWizard() {
       setUseStandardizedPreview(true);
     } catch (error) {
       console.error(error);
-      toast.error('Unable to start import');
+      toast.error('Could not confirm the import. Check the records before retrying.');
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -282,7 +281,7 @@ export function ImportWizard() {
               type="file"
               accept=".csv,.xlsx,.xls,.zip"
               onChange={handleFileChange}
-              className="block w-full cursor-pointer rounded-lg border border-dashed border-border-strong/70 bg-surface px-4 py-6 text-sm text-foreground-muted transition hover:border-ring file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-1.5 file:font-display file:text-sm file:font-medium file:text-white"
+              className="block w-full cursor-pointer rounded-lg border border-dashed border-border-strong/70 bg-surface px-4 py-6 text-sm text-foreground-muted transition file:mr-3 file:cursor-pointer file:rounded-md file:border-0 file:bg-primary file:px-3 file:py-1.5 file:font-display file:text-sm file:font-medium file:text-white hover:border-ring"
             />
           </div>
         </FieldGroup>
@@ -405,7 +404,7 @@ export function ImportWizard() {
         <div className="space-y-5">
           <FieldGroup
             title="Preview"
-            description="The first 20 rows, exactly as they will be read."
+            description="Review up to 20 sample rows. Import uses your original file and the column matches you approve."
             action={
               hasStandardizedRows ? (
                 <label className="flex cursor-pointer items-center gap-2 text-xs font-medium text-foreground-muted">
@@ -485,8 +484,8 @@ export function ImportWizard() {
               <div className="mt-3 rounded-lg bg-surface-muted p-4 text-xs text-foreground-muted">
                 <p className="text-eyebrow text-foreground-subtle">Assistant summary</p>
                 <p className="mt-2">
-                  {mappingSuggestionEntries.length > 0
-                    ? `Passing ${mappingSuggestionEntries.length} mapping suggestion${mappingSuggestionEntries.length === 1 ? '' : 's'}.`
+                  {appliedCount > 0
+                    ? `Using ${appliedCount} suggested column ${appliedCount === 1 ? 'match' : 'matches'}.`
                     : 'No mapping suggestions applied.'}
                 </p>
                 <p>
@@ -498,16 +497,18 @@ export function ImportWizard() {
                     'No sample rows were flagged.'
                   )}
                 </p>
-                {hasStandardizedRows && <p>Cleaned values are included for preview and downstream cleanup.</p>}
+                {hasStandardizedRows && <p>Suggested address edits appear only in the preview. Import formats US phone numbers automatically.</p>}
               </div>
             )}
           </FieldGroup>
 
           <div className="flex items-center gap-2">
-            <Button variant="secondary" onClick={() => setStep('Preview')}>
+            <Button disabled={submitting} variant="secondary" onClick={() => setStep('Preview')}>
               Back
             </Button>
-            <Button onClick={handleConfirm}>Start import</Button>
+            <Button loading={submitting} onClick={handleConfirm}>
+              {submitting ? 'Importing…' : 'Start import'}
+            </Button>
           </div>
         </div>
       )}

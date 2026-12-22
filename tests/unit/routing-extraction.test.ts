@@ -112,6 +112,40 @@ it('redacts contacts before model review, rejects invented details, and limits o
   expect(JSON.parse(String(network.mock.calls[0][1]?.body))).toMatchObject({ store: false, response_format: { type: 'json_schema' } });
 });
 
+it.each(['admin', 'bio'])('checks the side of each %s claim independently of the model’s previous answer', async source => {
+  const prose = 'I help buyers in Denver with VA loans. I travel up to 45 minutes. I avoid rural listings.';
+  (readRoutingProfile as jest.Mock).mockResolvedValue({ bio: prose, facts: [] });
+  const network = mockModel({ facts: [
+    { kind: 'strength', side: 'sell', detail: 'I help buyers in Denver with VA loans' },
+    { kind: 'travel', side: 'buy', detail: 'I travel up to 45 minutes' },
+    { kind: 'caution', side: 'buy', detail: 'I avoid rural listings' },
+  ] });
+  const response = await analyze(source === 'admin' ? { source, text: prose } : { source });
+  expect(network).toHaveBeenCalledTimes(1);
+  expect(await response.json()).toEqual({
+    facts: [
+      { source, kind: 'strength', side: 'buy', detail: 'I help buyers in Denver with VA loans' },
+      { source, kind: 'travel', side: 'both', detail: 'I travel up to 45 minutes' },
+      { source, kind: 'caution', side: 'sell', detail: 'I avoid rural listings' },
+    ],
+    warnings: [],
+  });
+});
+
+it('preserves travel limits scoped by the surrounding sentence and qualifications mentioning both roles', async () => {
+  const facts = [
+    { kind: 'travel', side: 'sell', detail: 'I can travel 30 minutes' },
+    { kind: 'travel', side: 'buy', detail: 'I drive 45 miles for them' },
+    { kind: 'strength', side: 'buy', detail: 'I help buyers evaluate new listings' },
+  ];
+  mockModel({ facts });
+  const result = await (await analyze({
+    source: 'admin',
+    text: 'For sellers, I can travel 30 minutes. I work with buyers. I drive 45 miles for them. I help buyers evaluate new listings.',
+  })).json();
+  expect(result.facts).toEqual(facts.map(fact => ({ ...fact, source: 'admin' })));
+});
+
 it('falls back to local proposals when the provider fails, with a warning', async () => {
   mockModel(null).mockRejectedValue(new Error('provider details'));
   const result = await (await analyze({ source: 'admin', text: 'I help sellers in Parker. I avoid land. I can drive 2 hours one way.' })).json();

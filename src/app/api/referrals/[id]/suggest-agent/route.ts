@@ -7,8 +7,11 @@ import { connectMongo } from '@/lib/mongoose';
 import { getCurrentSession } from '@/lib/auth';
 import { Referral } from '@/models/referral';
 import { Agent } from '@/models/agent';
+import { Payment } from '@/models/payment';
 import { openAIChatOptions } from '@/lib/openai-chat';
 import { canManageReferral } from '@/lib/rbac';
+import { resolvePaymentAgentIdForMetrics } from '@/lib/server/agent-metrics';
+import { computeCohortCloseRate } from '@/lib/server/dashboard-math';
 import { expandZipCodesBy25Miles } from '@/utils/location';
 
 interface Params {
@@ -28,6 +31,96 @@ type CandidateAgent = {
 };
 
 const CLOSED_DEAL_STATUSES = ['closed', 'payment_sent', 'paid'] as const;
+
+type Assignment = {
+  assignedAgent?: Types.ObjectId | null;
+  buySideAgent?: Types.ObjectId | null;
+  sellSideAgent?: Types.ObjectId | null;
+};
+
+type Closing = {
+  referralId: Types.ObjectId;
+  agentId?: Types.ObjectId | null;
+  side?: 'buy' | 'sell' | null;
+  contractPriceCents?: number | null;
+  referral: Assignment & {
+    clientType?: string;
+    closedPriceCents?: number | null;
+    estPurchasePriceCents?: number | null;
+  };
+};
+
+async function candidateHistory(candidateIds: Types.ObjectId[]) {
+  const stats = new Map(candidateIds.map(id => [String(id), {
+    referrals: new Set<string>(), closed: new Set<string>(), volumeCents: 0, pricedDeals: 0,
+  }]));
+  if (!candidateIds.length) return stats;
+
+  const [referrals, closings] = await Promise.all([
+    Referral.find({
+      deletedAt: null,
+      $or: [
+        { assignedAgent: { $in: candidateIds } },
+        { buySideAgent: { $in: candidateIds } },
+        { sellSideAgent: { $in: candidateIds } },
+      ],
+    }).select('assignedAgent buySideAgent sellSideAgent').lean<(Assignment & { _id: Types.ObjectId })[]>(),
+    Payment.aggregate<Closing>([
+      { $match: {
+        status: { $in: CLOSED_DEAL_STATUSES },
+        agentId: { $in: [...candidateIds, null] },
+        agentAttribution: { $ne: 'OUTSIDE_AGENT' },
+        usedAssignedAgent: { $ne: false },
+      } },
+      { $lookup: { from: 'referrals', localField: 'referralId', foreignField: '_id', as: 'referral' } },
+      { $unwind: '$referral' },
+      { $match: {
+        'referral.deletedAt': null,
+        $or: [
+          { agentId: { $in: candidateIds } },
+          { 'referral.assignedAgent': { $in: candidateIds } },
+          { 'referral.buySideAgent': { $in: candidateIds } },
+          { 'referral.sellSideAgent': { $in: candidateIds } },
+        ],
+      } },
+      { $project: {
+        referralId: 1, agentId: 1, side: 1, contractPriceCents: 1,
+        'referral.assignedAgent': 1, 'referral.buySideAgent': 1, 'referral.sellSideAgent': 1,
+        'referral.clientType': 1, 'referral.closedPriceCents': 1, 'referral.estPurchasePriceCents': 1,
+      } },
+    ]),
+  ]);
+
+  for (const referral of referrals) {
+    for (const id of [referral.assignedAgent, referral.buySideAgent, referral.sellSideAgent]) {
+      if (id) stats.get(String(id))?.referrals.add(String(referral._id));
+    }
+  }
+
+  for (const payment of closings) {
+    const { referral } = payment;
+    const side = payment.side ??
+      (referral.clientType === 'Seller' ? 'sell' : referral.clientType === 'Buyer' ? 'buy' : null);
+    const id = resolvePaymentAgentIdForMetrics({ ...payment, side });
+    const agent = id ? stats.get(id) : undefined;
+    if (!agent) continue;
+
+    // Count each referral once, even if it changed hands or the same agent closed both sides.
+    agent.referrals.add(String(payment.referralId));
+    agent.closed.add(String(payment.referralId));
+
+    // Average actual deals. A shared referral price cannot identify which side closed.
+    const prices = referral.clientType === 'Both'
+      ? [payment.contractPriceCents]
+      : [payment.contractPriceCents, referral.closedPriceCents, referral.estPurchasePriceCents];
+    const price = prices.find(value => value != null && value > 0);
+    if (price) {
+      agent.volumeCents += price;
+      agent.pricedDeals++;
+    }
+  }
+  return stats;
+}
 
 const normalizeAgentId = (value: unknown): string => {
   if (typeof value === 'string') return value;
@@ -144,97 +237,25 @@ export async function GET(request: Request, { params }: Params) {
     .filter((value) => Types.ObjectId.isValid(value))
     .map((value) => new Types.ObjectId(value));
 
-  const referralStats = await Referral.aggregate<{
-    _id: Types.ObjectId;
-    total: number;
-    closed: number;
-  }>([
-    { $match: { assignedAgent: { $in: candidateIds } } },
-    {
-      $group: {
-        _id: '$assignedAgent',
-        total: { $sum: 1 },
-        closed: {
-          $sum: {
-            $cond: [{ $eq: ['$status', 'closed'] }, 1, 0],
-          },
-        },
-      },
-    },
-  ]);
-
-  const closingStats = await Agent.aggregate<{
-    _id: Types.ObjectId;
-    averageClosedPriceCents: number;
-  }>([
-    {
-      $lookup: {
-        from: 'payments',
-        localField: '_id',
-        foreignField: 'agentId',
-        as: 'payments',
-      },
-    },
-    { $unwind: { path: '$payments', preserveNullAndEmptyArrays: true } },
-    {
-      $lookup: {
-        from: 'referrals',
-        localField: 'payments.referralId',
-        foreignField: '_id',
-        as: 'referral',
-      },
-    },
-    { $unwind: { path: '$referral', preserveNullAndEmptyArrays: true } },
-    {
-      $match: {
-        _id: { $in: candidateIds },
-        $or: [
-          {
-            'payments.status': { $in: CLOSED_DEAL_STATUSES },
-            'payments.agentAttribution': { $ne: 'OUTSIDE_AGENT' }
-          },
-          { 'referral.assignedAgent': { $in: candidateIds } },
-        ],
-      },
-    },
-    {
-      $group: {
-        _id: '$_id',
-        averageClosedPriceCents: {
-          $avg: {
-            $ifNull: ['$referral.closedPriceCents', '$referral.estPurchasePriceCents'],
-          },
-        },
-      },
-    },
-  ]);
-
-  const referralStatsMap = new Map<string, { total: number; closed: number }>();
-  referralStats.forEach((entry) => {
-    referralStatsMap.set(entry._id.toString(), { total: entry.total, closed: entry.closed });
-  });
-
-  const closingStatsMap = new Map<string, number>();
-  closingStats.forEach((entry) => {
-    closingStatsMap.set(entry._id.toString(), entry.averageClosedPriceCents ?? 0);
-  });
-
-  const agentSummaries = candidateAgents.map((agent) => ({
-    id: normalizeAgentId(agent._id),
-    name: agent.name,
-    zipCoverage: Array.isArray(agent.zipCoverage) ? agent.zipCoverage : [],
-    coverageLocations: Array.isArray(agent.coverageLocations) ? agent.coverageLocations : [],
-    specialties: Array.isArray(agent.specialties) ? agent.specialties : [],
-    languages: Array.isArray(agent.languages) ? agent.languages : [],
-    ahaDesignation: agent.ahaDesignation ?? null,
-    closeRate:
-      referralStatsMap.get(normalizeAgentId(agent._id))?.total
-        ? (referralStatsMap.get(normalizeAgentId(agent._id))!.closed /
-            referralStatsMap.get(normalizeAgentId(agent._id))!.total) * 100
+  const history = await candidateHistory(candidateIds);
+  const agentSummaries = candidateAgents.map((agent) => {
+    const id = normalizeAgentId(agent._id);
+    const stats = history.get(id);
+    return {
+      id,
+      name: agent.name,
+      zipCoverage: Array.isArray(agent.zipCoverage) ? agent.zipCoverage : [],
+      coverageLocations: Array.isArray(agent.coverageLocations) ? agent.coverageLocations : [],
+      specialties: Array.isArray(agent.specialties) ? agent.specialties : [],
+      languages: Array.isArray(agent.languages) ? agent.languages : [],
+      ahaDesignation: agent.ahaDesignation ?? null,
+      closeRate: stats?.referrals.size
+        ? computeCohortCloseRate(stats.closed.size, stats.referrals.size)
         : agent.closingRatePercentage ?? 0,
-    npsScore: agent.npsScore ?? 0,
-    averageClosedPriceCents: closingStatsMap.get(normalizeAgentId(agent._id)) ?? 0,
-  }));
+      npsScore: agent.npsScore ?? 0,
+      averageClosedPriceCents: stats?.pricedDeals ? stats.volumeCents / stats.pricedDeals : 0,
+    };
+  });
 
   const response = await fetch('https://api.openai.com/v1/chat/completions', {
     method: 'POST',

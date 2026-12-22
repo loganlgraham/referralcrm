@@ -1,10 +1,10 @@
 import zipState from 'zip-state';
+import { codes, lookup, lookupByState, type PostalLocation } from 'zipcodes';
 
 import { openAIChatOptions } from '@/lib/openai-chat';
 
 const stateCache = new Map<string, string>();
 const locationZipCache = new Map<string, string[]>();
-const zipExpansionCache = new Map<string, string[]>();
 const locationTextStateCache = new Map<string, string>();
 
 const stateNameToCode: Record<string, string> = {
@@ -156,21 +156,48 @@ export async function inferStateFromPostalCode(postalCode: string): Promise<stri
   }
 }
 
+export function knownZipCodes(values: readonly string[]): string[] {
+  return [...new Set(values.map(value => value.trim())
+    .filter(zip => /^\d{5}$/.test(zip) && lookup(zip)))];
+}
+
+/** Resolve unambiguous requests without relying on model-generated postal codes. */
+export function localCoverage(description: string) {
+  const input = description.trim();
+  const postal = input.replace(/^(?:only\s+)?zip(?:\s+codes?)?s?[: ]+/i, '');
+  if (/^\d{5}(?:-\d{4})?(?:[,;\s]+\d{5}(?:-\d{4})?)*$/.test(postal)) {
+    const values = postal.split(/[,;\s]+/).map(value => value.slice(0, 5));
+    const areas = new Map<string, string[]>();
+    for (const zip of knownZipCodes(values)) {
+      const place = lookup(zip);
+      if (!place) continue;
+      const label = place.city + ', ' + place.state;
+      const codes = areas.get(label) ?? [];
+      codes.push(zip);
+      areas.set(label, codes);
+    }
+    return Array.from(areas, ([label, zipCodes]) => ({ label, zipCodes }));
+  }
+
+  const match = /^([^,]+?)(?:,\s*([a-z ]+)|\s+([a-z]{2}))$/i.exec(input);
+  if (!match) return null;
+  const state = normalizeStateInput(match[2] ?? match[3]);
+  if (!state) return null;
+  const city = match[1].trim().toLowerCase();
+  const places = lookupByState(state).filter(place => /^\d{5}$/.test(place.zip) && place.city.toLowerCase() === city);
+  if (!places.length) return null;
+  return [{ label: places[0].city + ', ' + state, zipCodes: places.map(place => place.zip) }];
+}
+
 export async function inferZipCodesFromLocation(location: string): Promise<string[]> {
   const trimmed = location.trim();
-  if (!trimmed) {
-    return [];
-  }
-
+  if (!trimmed) return [];
+  const local = localCoverage(trimmed);
+  if (local) return local.flatMap(area => area.zipCodes);
   const cached = locationZipCache.get(trimmed.toLowerCase());
-  if (cached) {
-    return cached;
-  }
-
+  if (cached) return cached;
   const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    return [];
-  }
+  if (!apiKey) return [];
 
   try {
     const response = await fetch('https://api.openai.com/v1/chat/completions', {
@@ -180,12 +207,12 @@ export async function inferZipCodesFromLocation(location: string): Promise<strin
         Authorization: `Bearer ${apiKey}`,
       },
       body: JSON.stringify({
-        ...openAIChatOptions({ maxCompletionTokens: 64 }),
+        ...openAIChatOptions({ maxCompletionTokens: 512 }),
         messages: [
           {
             role: 'system',
             content:
-              'You return a short, comma-separated list of relevant 5-digit U.S. ZIP codes that match a city, state, county, or ZIP description.'
+              'Return at most 50 relevant U.S. ZIP codes for this city, state, county or ZIP description. Use only comma-separated five-digit ZIP codes.'
           },
           {
             role: 'user',
@@ -195,21 +222,11 @@ export async function inferZipCodesFromLocation(location: string): Promise<strin
       }),
     });
 
-    if (!response.ok) {
-      return [];
-    }
-
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content ?? '';
-    const codes = content
-      .split(/[,\s]+/)
-      .map((entry: string) => entry.trim())
-      .filter((entry: string) => /^\d{5}$/.test(entry));
-
-    if (codes.length > 0) {
-      locationZipCache.set(trimmed.toLowerCase(), codes);
-    }
-
+    if (!response.ok) return [];
+    const choice = (await response.json()).choices?.[0];
+    if (choice?.finish_reason !== 'stop' || typeof choice.message?.content !== 'string') return [];
+    const codes = knownZipCodes(choice.message.content.split(/[,\s]+/));
+    if (codes.length) locationZipCache.set(trimmed.toLowerCase(), codes);
     return codes;
   } catch (error) {
     console.error('Failed to infer ZIPs from location', error);
@@ -279,84 +296,57 @@ export async function inferStateFromLocationText(text: string): Promise<string |
   }
 }
 
-/**
- * Expands a list of ZIP codes by finding all ZIP codes within 25 miles using OpenAI
- */
+const radians = Math.PI / 180;
+const radiusRadians = 25 / 3958.8;
+const maxLatitudeChange = radiusRadians / radians;
+const maxHaversine = Math.sin(radiusRadians / 2) ** 2;
+
+function hasCenter(place: PostalLocation) {
+  // The directory uses (0, 0) for some military ZIPs. Keep them only as exact matches.
+  return Boolean(place.latitude && place.longitude);
+}
+
+// A city can have hundreds of ZIPs. Index once on first use to avoid scanning
+// the entire national directory for every single origin.
+const bands = new Map<number, PostalLocation[]>();
+function latitudeBands() {
+  if (bands.size) return bands;
+  for (const place of Object.values(codes)) {
+    if (!/^\d{5}$/.test(place.zip) || !hasCenter(place)) continue;
+    const latitude = Math.floor(place.latitude);
+    const band = bands.get(latitude) ?? [];
+    band.push(place);
+    bands.set(latitude, band);
+  }
+  return bands;
+}
+
+/** Include each original ZIP, then neighbors by distance to the nearest requested ZIP. */
 export async function expandZipCodesBy25Miles(zipCodes: string[]): Promise<string[]> {
-  if (zipCodes.length === 0) {
-    return [];
-  }
-
-  // Normalize and dedupe input ZIP codes
-  const normalizedZips = Array.from(
-    new Set(
-      zipCodes
-        .map((zip) => zip.trim())
-        .filter((zip) => /^\d{5}$/.test(zip))
-    )
-  );
-
-  if (normalizedZips.length === 0) {
-    return [];
-  }
-
-  // Create cache key from sorted ZIP codes
-  const cacheKey = normalizedZips.sort().join(',');
-  const cached = zipExpansionCache.get(cacheKey);
-  if (cached) {
-    return cached;
-  }
-
-  const apiKey = process.env.OPENAI_API_KEY;
-  if (!apiKey) {
-    return normalizedZips;
-  }
-
-  try {
-    const response = await fetch('https://api.openai.com/v1/chat/completions', {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${apiKey}`,
-      },
-      body: JSON.stringify({
-        ...openAIChatOptions({ maxCompletionTokens: 512 }),
-        messages: [
-          {
-            role: 'system',
-            content:
-              'You are a geographic assistant that finds U.S. ZIP codes within a 25-mile radius of given ZIP codes. Return a comma-separated list of all unique 5-digit ZIP codes that are within 25 miles of any of the provided ZIP codes, including the original ZIP codes themselves. Only return valid 5-digit ZIP codes.',
-          },
-          {
-            role: 'user',
-            content: `Find all ZIP codes within 25 miles of these ZIP codes: ${normalizedZips.join(', ')}`,
-          },
-        ],
-      }),
-    });
-
-    if (!response.ok) {
-      console.error('Failed to expand ZIP codes by 25 miles');
-      return normalizedZips;
+  const originals = knownZipCodes(zipCodes);
+  if (!originals.length) return [];
+  const index = latitudeBands();
+  const distances = new Map(originals.map(zip => [zip, 0]));
+  for (const zip of originals) {
+    const origin = lookup(zip);
+    if (!origin || !hasCenter(origin)) continue;
+    const start = Math.floor(origin.latitude - maxLatitudeChange);
+    const end = Math.floor(origin.latitude + maxLatitudeChange);
+    const cosOrigin = Math.cos(origin.latitude * radians);
+    for (let band = start; band <= end; band++) {
+      for (const point of index.get(band) ?? []) {
+        const lat = (point.latitude - origin.latitude) * radians;
+        if (Math.abs(lat) > radiusRadians) continue;
+        const lon = (point.longitude - origin.longitude) * radians;
+        // zipcodes.radius rounds to whole miles. The haversine preserves the
+        // unrounded great-circle cutoff and has the same ordering as distance.
+        const haversine = Math.sin(lat / 2) ** 2 +
+          cosOrigin * Math.cos(point.latitude * radians) * Math.sin(lon / 2) ** 2;
+        if (haversine <= maxHaversine && haversine < (distances.get(point.zip) ?? Infinity)) {
+          distances.set(point.zip, haversine);
+        }
+      }
     }
-
-    const payload = await response.json();
-    const content = payload?.choices?.[0]?.message?.content ?? '';
-    const codes = content
-      .split(/[,\s]+/)
-      .map((entry: string) => entry.trim())
-      .filter((entry: string) => /^\d{5}$/.test(entry));
-
-    // Combine original ZIPs with expanded ones and dedupe
-    const allZips = Array.from(new Set([...normalizedZips, ...codes]));
-
-    if (allZips.length > 0) {
-      zipExpansionCache.set(cacheKey, allZips);
-    }
-
-    return allZips;
-  } catch (error) {
-    console.error('Failed to expand ZIP codes by 25 miles', error);
-    return normalizedZips;
   }
+  return [...distances].sort((a, b) => a[1] - b[1]).map(([zip]) => zip);
 }

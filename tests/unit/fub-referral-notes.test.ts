@@ -74,6 +74,33 @@ it('keeps authorship explicit in the fallback when no date or client name is ava
   expect(global.fetch).not.toHaveBeenCalled();
 });
 
+it('expands completed CTE logs before summarizing and rejects a client label in the reply', async () => {
+  const note = buildReferralNotesSummary('ref-1', [
+    { content: 'CTE buyer. No reply.', authorName: 'Taylor' },
+    { content: 'I CTE’d the client.', authorName: 'Jo' },
+  ]);
+  (global.fetch as jest.Mock).mockResolvedValue(Response.json({
+    choices: [{ finish_reason: 'stop', message: { content: '• Casey was noted as a CTE buyer with no reply.' } }],
+  }));
+  const result = await summarizeFubReferralNotes(note, 'Casey');
+  const request = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+  const notes = 'Note author: Taylor\n• Called, texted, and emailed the buyer. No reply.\n\n' +
+    'Note author: Jo\n• I called, texted, and emailed the client.';
+  expect(JSON.parse(request.messages[1].content)).toEqual({ clientName: 'Casey', notes });
+  expect(result).toEqual({ ...note, body: notes });
+});
+
+it('leaves future, requested and negated outreach intact', async () => {
+  const note = buildReferralNotesSummary('ref-1', [
+    { content: 'CTE buyer tomorrow.' }, { content: 'Please CTE buyer.' },
+    { content: 'I did not CTE buyer.' }, { content: 'Plan for Friday:\nCTE buyer.' },
+  ]);
+  (global.fetch as jest.Mock).mockResolvedValue(Response.json({}, { status: 503 }));
+  await expect(summarizeFubReferralNotes(note, 'Casey')).resolves.toEqual(note);
+  const request = JSON.parse((global.fetch as jest.Mock).mock.calls[0][1].body);
+  expect(JSON.parse(request.messages[1].content).notes).toBe(note.body);
+});
+
 it.each([undefined, [], [{ content: 'Hidden', hiddenFromAgent: true }, { content: '   ' }]])(
   'keeps an explicit empty summary note without making a model request', async notes => {
     const note = buildReferralNotesSummary('ref-1', notes);
